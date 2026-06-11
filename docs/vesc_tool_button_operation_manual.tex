@@ -1,0 +1,846 @@
+\documentclass[11pt,a4paper,fontset=none]{ctexart}
+
+\usepackage[margin=2.1cm]{geometry}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{fancyhdr}
+
+\setCJKmainfont{Hiragino Sans GB}
+\setCJKsansfont{Hiragino Sans GB}
+\setCJKmonofont{Hiragino Sans GB}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!55!black,
+  urlcolor=blue!55!black
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{VESC Tool 操作手册}
+\rhead{按键与功能}
+\cfoot{\thepage}
+\setlength{\headheight}{14pt}
+\emergencystretch=3em
+
+\setlist[itemize]{leftmargin=2em}
+\setlist[enumerate]{leftmargin=2em}
+\renewcommand{\arraystretch}{1.32}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\button}[1]{\textbf{#1}}
+
+\title{\textbf{VESC Tool 按键功能操作手册}}
+\author{根据界面按钮、工具栏动作和源码槽函数整理}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+\section{使用前先看}
+
+VESC Tool 是用来配置、调试和控制 VESC 电机控制器的软件。它的很多按钮会直接向控制器发送命令，其中一部分命令可能让电机转动、刹车、重启控制器、写入配置或刷写固件。因此操作时请先记住三件事：
+
+\begin{enumerate}
+  \item 连接控制器以后，底部的电流、占空比、转速、位置、刹车按钮都可能影响电机输出。
+  \item 写配置、刷固件、恢复备份之前，最好先备份当前配置。
+  \item 不熟悉电机时，先让电机离开地面或卸下负载，并从很小的电流、占空比、转速开始测试。
+\end{enumerate}
+
+本文档按界面区域说明按钮功能。代码来源主要是 \code{mainwindow.ui}、\code{mainwindow.cpp}、\code{pages/*.ui} 和 \code{pages/*.cpp} 中的按钮与槽函数。
+
+\section{推荐的基本操作流程}
+
+如果你只是想让软件安全地连接并查看数据，可以按下面顺序操作：
+
+\begin{enumerate}
+  \item 在 Welcome 页或 Connection 页点击 \button{AutoConnect}，或手动选择串口后点击连接按钮。
+  \item 连接成功后，点击顶部或右侧的 \button{Read Motor Configuration} 和 \button{Read App Configuration}，把控制器里的配置读到软件里。
+  \item 勾选 \button{Realtime Data}，观察电流、温度、转速、占空比是否有正常回传。
+  \item 需要测试电机时，优先用很小的 \button{Current} 或 \button{Duty cycle} 数值。
+  \item 测试结束后点击 \button{Stop}，并取消 \button{Send Alive Commands} 或断开连接。
+\end{enumerate}
+
+\section{主窗口顶部和右侧工具栏}
+
+这些动作定义在 \code{mainwindow.ui}，主要槽函数在 \code{mainwindow.cpp}。
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.4cm}
+                  >{\raggedright\arraybackslash}p{9.8cm}}
+\toprule
+按钮/动作 & 功能和注意事项 \\
+\midrule
+\endfirsthead
+\toprule
+按钮/动作 & 功能和注意事项 \\
+\midrule
+\endhead
+\button{Reconnect} &
+重新连接上一次使用的端口。调用 \code{mVesc->reconnectLastPort()}。适合软件断开后快速恢复连接。 \\
+\midrule
+\button{Disconnect} &
+断开当前串口、TCP、UDP、BLE 或 CAN 连接。 \\
+\midrule
+\button{Reboot} &
+向控制器发送重启命令。控制器会 CPU reset，连接可能短暂断开。 \\
+\midrule
+\button{Shutdown} &
+向支持自动关机的控制器发送关机命令。并非所有硬件都支持。 \\
+\midrule
+\button{CAN Forward} &
+开启或关闭 CAN 转发。开启后，普通命令会转发到选中的 CAN ID。必须先在连接页或主窗口 CAN 列表中选中 CAN 设备。 \\
+\midrule
+\button{Realtime Data} &
+周期性请求电机实时数据，例如电流、温度、转速、占空比。数据显示在底部和 Realtime Data 页面。 \\
+\midrule
+\button{Realtime App Data} &
+周期性请求应用层实时数据，例如输入设备、遥控器或应用状态相关数据。 \\
+\midrule
+\button{IMU} &
+开启 IMU 采样。用于查看姿态、加速度、陀螺仪等传感器数据。 \\
+\midrule
+\button{BMS Realtime Data} &
+开启 BMS 实时数据流。用于查看电池管理系统信息。 \\
+\midrule
+\button{Send Alive Commands} &
+周期性发送 alive 包，避免控制器因为通信超时而停止输出。底部控制按钮通常会自动勾选它。停止按钮会取消它。 \\
+\midrule
+\button{Keyboard Control} &
+启用键盘控制。启用后方向键和 PageDown 可以控制电机，详见第 \ref{sec:keyboard} 节。 \\
+\midrule
+\button{Gamepad Control} &
+启用手柄控制。是否真正可用取决于 Preferences 中的手柄设置和系统是否识别手柄。 \\
+\midrule
+\button{Read Motor Configuration} &
+从控制器读取电机配置到 VESC Tool。修改配置前通常先点它。 \\
+\midrule
+\button{Read Default Motor Configuration} &
+读取固件内置的默认电机配置。注意：这不是读取当前控制器保存的配置，而是取默认值。 \\
+\midrule
+\button{Write Motor Configuration} &
+把当前软件里的电机配置写入控制器。写入前要确认参数正确。 \\
+\midrule
+\button{Read App Configuration} &
+读取应用配置，例如 PPM、ADC、UART、NRF、IMU 等输入应用设置。 \\
+\midrule
+\button{Read Default App Configuration} &
+读取固件内置的默认应用配置。 \\
+\midrule
+\button{Write App Configuration} &
+把当前软件里的应用配置写入控制器。 \\
+\midrule
+\button{Backup Configuration} &
+备份当前连接控制器的配置，不包含 CAN 网络上的其他设备。 \\
+\midrule
+\button{Backup Configurations Including CAN} &
+备份本机和 CAN 总线上设备的配置。适合多控制器系统。 \\
+\midrule
+\button{Restore Configuration} &
+从备份恢复当前设备配置。恢复前确认备份来自匹配的硬件和固件。 \\
+\midrule
+\button{Restore Configurations Including CAN} &
+恢复包含 CAN 设备的配置备份。多电机系统使用前要确认 CAN ID 对应正确。 \\
+\midrule
+\button{Clear Configuration Backups} &
+清除 VESC Tool 本实例保存的配置备份。代码中会弹出确认框。 \\
+\midrule
+\button{Preferences} &
+打开软件偏好设置，例如轮询频率、手柄控制等。 \\
+\midrule
+\button{Parameter Editor} &
+打开 Mcconf、Appconf、FW、Info 或 Custom Conf 的参数编辑器。适合查看原始参数树，不建议新手直接乱改。 \\
+\midrule
+\button{Terminal: Print Faults} &
+向终端发送 \code{faults} 命令，并切换到 Terminal 页面。用于查看故障记录。 \\
+\midrule
+\button{Terminal: Show Help} &
+向终端发送 \code{help} 命令，显示固件支持的终端命令。 \\
+\midrule
+\button{Terminal: Clear} &
+清空 Terminal 页面里的显示内容，不会清除控制器状态。 \\
+\midrule
+\button{Terminal: Print Threads} &
+向终端发送 \code{threads} 命令，查看固件线程信息。 \\
+\midrule
+\button{Terminal: DRV Reset Latched Faults} &
+发送 \code{drv_reset_faults}，用于复位某些驱动芯片锁存故障。 \\
+\midrule
+\button{Restart LispBM} &
+发送 LispBM 运行命令，重新启动控制器上的 Lisp 运行环境。 \\
+\midrule
+\button{Setup Motors FOC / Setup Motors FOC old} &
+启动 FOC 电机设置向导。新手配置电机时应优先使用向导。 \\
+\midrule
+\button{Setup Other Motors} &
+启动电机设置向导的其他模式。 \\
+\midrule
+\button{Setup Input} &
+启动输入设置向导，用于配置油门、遥控器、ADC、PPM 等输入。 \\
+\midrule
+\button{Launch Board Configurator / Mobile Tool} &
+重启当前程序，并进入板级配置器或移动版 UI 模式。 \\
+\midrule
+\button{About / License / Safety / Warranty / Changelog / Forums} &
+打开关于、许可、安全说明、保修声明、更新日志或论坛链接。 \\
+\bottomrule
+\end{longtable}
+
+\section{底部电机快捷控制区}
+
+底部控制区的按钮位于主窗口，槽函数在 \code{mainwindow.cpp}。这些按钮会直接发送控制命令，操作前务必确认电机处于安全状态。
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{3.8cm}
+                  >{\raggedright\arraybackslash}p{10.4cm}}
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endfirsthead
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endhead
+\button{Duty cycle} &
+读取 \code{dutyBox} 的数值，调用 \code{Commands::setDutyCycle()}。占空比可以理解为输出比例。新手应从非常小的值开始。 \\
+\midrule
+\button{Current} &
+读取 \code{currentBox} 的数值，调用 \code{Commands::setCurrent()}。电流控制通常近似对应电机力矩控制。 \\
+\midrule
+\button{Speed} &
+读取 \code{speedBox} 的数值，调用 \code{Commands::setRpm()}。控制器会尝试让电机达到目标转速。 \\
+\midrule
+\button{Position} &
+读取 \code{posBox} 的数值，调用 \code{Commands::setPos()}。需要位置控制配置正确才有意义。 \\
+\midrule
+\button{Brake current} &
+读取 \code{brakeCurrentBox} 的数值，调用 \code{Commands::setCurrentBrake()}。用于电制动。 \\
+\midrule
+\button{Handbrake current} &
+读取 \code{handbrakeBox} 的数值，调用 \code{Commands::setHandbrake()}。用于保持制动状态。 \\
+\midrule
+\button{Stop} &
+发送 \code{setCurrent(0)}，停止当前电流输出，并停止 Experiments 页面测试，同时取消 \button{Send Alive Commands}。这是最常用的停止按钮。 \\
+\midrule
+\button{Full brake} &
+发送 \code{setDutyCycle(0)}，并保持 alive。它不是机械刹车，而是通过控制器命令让输出 duty 归零。 \\
+\midrule
+\button{Scan CAN} &
+主窗口 CAN 区域按钮。连接后扫描 CAN 总线上的 VESC 节点，并在列表中显示本机和 CAN 设备。 \\
+\bottomrule
+\end{longtable}
+
+\section{键盘控制}
+\label{sec:keyboard}
+
+键盘控制由 \button{Keyboard Control} 开关控制。代码位于 \code{MainWindow::eventFilter()}。它只有在控制器已连接、且当前输入焦点不在文本编辑框中时才会生效。
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{3.5cm}
+                  >{\raggedright\arraybackslash}p{10.7cm}}
+\toprule
+按键 & 功能 \\
+\midrule
+\endfirsthead
+\toprule
+按键 & 功能 \\
+\midrule
+\endhead
+\button{Esc} &
+触发 \button{Stop} 按钮。即使没有启用 Keyboard Control，只要已连接控制器，按 Esc 也会触发停止按钮。 \\
+\midrule
+\button{Up} &
+按下时发送正电流：\code{setCurrent(currentBox)}；松开时发送 \code{setCurrent(0)}。 \\
+\midrule
+\button{Down} &
+按下时发送负电流：\code{setCurrent(-currentBox)}；松开时发送 \code{setCurrent(0)}。 \\
+\midrule
+\button{Left} / \button{Right} &
+改变内部的 \code{mKeyLeft} / \code{mKeyRight} 状态，由定时器平滑改变 duty。适合缓慢增减输出，不是瞬间跳变。 \\
+\midrule
+\button{PageDown} &
+按下时发送刹车电流：\code{setCurrentBrake(-currentBox)}；松开时发送 \code{setCurrent(0)}。 \\
+\bottomrule
+\end{longtable}
+
+\section{Connection 页面}
+
+Connection 页面按钮主要对应：
+
+\begin{itemize}
+  \item 界面文件：\code{pages/pageconnection.ui}
+  \item 槽函数文件：\code{pages/pageconnection.cpp}
+\end{itemize}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.2cm}
+                  >{\raggedright\arraybackslash}p{10cm}}
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endfirsthead
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endhead
+\button{Serial Refresh} &
+刷新串口列表。找不到 USB 串口时先点这个。 \\
+\midrule
+\button{Serial Connect} &
+使用选中的串口和波特率连接控制器。对应 \code{VescInterface::connectSerial()}。 \\
+\midrule
+\button{Serial Disconnect} &
+断开当前串口连接。 \\
+\midrule
+\button{CANbus Scan} &
+扫描 CAN 总线上的 VESC 节点。 \\
+\midrule
+\button{CANbus Connect} &
+连接到选中的 CAN bus 接口或节点。 \\
+\midrule
+\button{CANbus Disconnect} &
+断开 CAN bus 连接。 \\
+\midrule
+\button{TCP Connect / Disconnect} &
+按填写的地址和端口连接或断开 TCP。适合 WiFi、以太网或转发工具。 \\
+\midrule
+\button{TCP Detect Connect / Disconnect} &
+连接或断开 TCP 检测/发现相关连接。用于自动发现支持的网络设备。 \\
+\midrule
+\button{UDP Connect / Disconnect} &
+按填写的 UDP 地址和端口连接或断开。 \\
+\midrule
+\button{BLE Scan} &
+扫描附近的 BLE VESC 设备。 \\
+\midrule
+\button{BLE Connect / Disconnect} &
+连接或断开选中的 BLE 设备。 \\
+\midrule
+\button{BLE Set Name} &
+设置 BLE 名称。需要设备和固件支持。 \\
+\midrule
+\button{Pair} &
+将当前连接的 VESC 与本 VESC Tool 实例配对。配对后可以限制其他实例连接。 \\
+\midrule
+\button{Add} &
+把当前连接的 VESC 添加到本地列表，但不执行配对。 \\
+\midrule
+\button{Add UUID} &
+手动添加 VESC UUID。适合自动添加失败时使用。 \\
+\midrule
+\button{Unpair} &
+解除当前 VESC 与本实例的配对，使它可以被其他 VESC Tool 实例连接。 \\
+\midrule
+\button{Delete / Clear} &
+删除选中的配对项，或清空本地配对列表。 \\
+\midrule
+\button{TCP Hub Connect / Disconnect} &
+连接或断开 TCP Hub。常用于通过中间服务访问设备。 \\
+\midrule
+\button{Hub Default} &
+恢复 TCP Hub 默认设置。 \\
+\midrule
+\button{CAN Manual} &
+不扫描，手动填充 CAN 设备框。扫描不工作或固件不支持扫描时使用。 \\
+\midrule
+\button{CAN Scan} &
+扫描 CAN 设备列表。 \\
+\midrule
+\button{Help} &
+显示连接页帮助。 \\
+\midrule
+\button{CAN Forward} &
+切换 CAN 转发。它和主窗口的 CAN Forward 动作作用一致。 \\
+\midrule
+\button{Autoconnect} &
+尝试自动通过 USB 连接 VESC。新手连接设备时优先使用。 \\
+\bottomrule
+\end{longtable}
+
+\section{Welcome 与设置向导按钮}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.4cm}
+                  >{\raggedright\arraybackslash}p{9.8cm}}
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endfirsthead
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endhead
+\button{AutoConnect} &
+自动通过 USB 查找并连接 VESC。 \\
+\midrule
+\button{Setup Motors FOC} &
+启动 FOC 电机设置向导。用于检测电机参数、方向和传感器。 \\
+\midrule
+\button{Setup Input} &
+启动输入设置向导。用于配置遥控器、油门、ADC、PPM、UART 等输入源。 \\
+\midrule
+\button{Setup IMU} &
+启动 IMU 设置流程。 \\
+\midrule
+\button{Multi Settings} &
+打开多控制器/多设备相关设置。 \\
+\midrule
+\button{Invert Motor Directions} &
+执行或打开电机方向反转相关流程。多电机车辆左右方向不一致时常用。 \\
+\midrule
+\button{Setup Bluetooth Module} &
+打开蓝牙模块设置流程。 \\
+\midrule
+\button{NRF Quick Pair} &
+执行 NRF 快速配对流程。 \\
+\midrule
+\button{Motor Setup Wizard} &
+Motor Settings 页面中的按钮，打开电机设置向导。 \\
+\midrule
+\button{Input Setup Wizard} &
+App Settings 页面中的按钮，打开输入设置向导。 \\
+\bottomrule
+\end{longtable}
+
+\section{配置、控制器与应用页面按钮}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.2cm}
+                  >{\raggedright\arraybackslash}p{10cm}}
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endfirsthead
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endhead
+\button{Custom Config: Read} &
+读取自定义配置。 \\
+\midrule
+\button{Custom Config: Read Default} &
+读取自定义配置默认值。 \\
+\midrule
+\button{Custom Config: Write} &
+写入自定义配置到控制器。 \\
+\midrule
+\button{Custom Config: Save XML / Load XML} &
+保存或加载自定义配置 XML 文件。 \\
+\midrule
+\button{Controllers: Apply} &
+应用控制器页面的 position offset 等设置。 \\
+\midrule
+\button{App General: Center} &
+把 servo 相关参数居中，常用于舵机输出校准。 \\
+\midrule
+\button{FOC: Generic / Same as FW < 5.02 / Fast Start / Propeller / Heavy Inertial Load} &
+选择不同的 openloop 启动参数模板。不同负载适合不同启动策略，例如螺旋桨和大惯量负载需要不同参数。 \\
+\midrule
+\button{FOC: Measure Offsets} &
+测量 FOC 相关 offset。通常用于电机检测或校准过程。 \\
+\midrule
+\button{Motor Info: Help} &
+显示电机描述字段的帮助说明。 \\
+\bottomrule
+\end{longtable}
+
+\section{实时数据、采样数据、BMS 与终端}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.4cm}
+                  >{\raggedright\arraybackslash}p{9.8cm}}
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endfirsthead
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endhead
+\button{Realtime Data: Inductance} &
+启动基于电感的信号注入位置检测，主要用于 BLDC。 \\
+\midrule
+\button{Realtime Data: Encoder} &
+绘制编码器位置。 \\
+\midrule
+\button{Realtime Data: Observer} &
+绘制 FOC observer 估计的转子位置。 \\
+\midrule
+\button{Realtime Data: PID Pos} &
+绘制 PID 控制器位置。 \\
+\midrule
+\button{Realtime Data: Obs vs Enc / Obs vs Hall} &
+绘制 observer 与编码器或霍尔传感器之间的位置误差。 \\
+\midrule
+\button{Realtime Data: PID Error} &
+绘制位置 PID 误差。 \\
+\midrule
+\button{Realtime Data: Stop} &
+停止发送位置采样请求。 \\
+\midrule
+\button{Sampled Data: Sample Now} &
+立即采样一次。 \\
+\midrule
+\button{Sampled Data: Sample When Motor Starts} &
+电机启动时采样。 \\
+\midrule
+\button{Sampled Data: Trigger Start / Trigger Fault} &
+在电机启动或故障发生时触发采样，并自动发送样本。 \\
+\midrule
+\button{Sampled Data: Trigger Start No Send / Trigger Fault No Send} &
+触发采样但不自动发送样本，需要之后手动读取。 \\
+\midrule
+\button{Sampled Data: Read Last Samples} &
+读取控制器中最后一次采样数据。 \\
+\midrule
+\button{Sampled Data: Stop Sampling} &
+停止采样。 \\
+\midrule
+\button{Sampled Data: Load / Save CSV} &
+从 CSV 加载样本，或把当前样本保存为 CSV。 \\
+\midrule
+\button{BMS: Reset Ah / Reset Wh} &
+清零 BMS 统计的安时或瓦时累计值。 \\
+\midrule
+\button{BMS: Bal On / Bal Off} &
+开启或关闭电芯均衡。 \\
+\midrule
+\button{BMS: Cal Zero Current} &
+校准 BMS 零电流点。必须在确认没有充放电电流时使用。 \\
+\midrule
+\button{BMS: Chg En / Chg Dis} &
+启用或禁用充电。 \\
+\midrule
+\button{Terminal: Help} &
+发送 help 命令到控制器。 \\
+\midrule
+\button{Terminal: Send} &
+发送输入框中的终端命令。 \\
+\midrule
+\button{Terminal: Clear} &
+清空终端显示。 \\
+\midrule
+\button{Debug Print: Clear} &
+清空 debug print 控制台文本。 \\
+\bottomrule
+\end{longtable}
+
+\section{固件、SWD、ESP 与 VESC Package}
+
+这些页面的按钮风险较高，可能改变控制器固件或外部 MCU 内容。刷写前请确认硬件版本、固件文件和供电稳定。
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.6cm}
+                  >{\raggedright\arraybackslash}p{9.6cm}}
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endfirsthead
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endhead
+\button{Firmware: Choose File} &
+选择本地固件文件。页面中多个 Choose 按钮对应不同固件槽位或不同目标。 \\
+\midrule
+\button{Firmware: Upload} &
+把选中的固件写入当前连接的 VESC。 \\
+\midrule
+\button{Firmware: Upload All} &
+对当前 VESC 以及 CAN 总线上的 VESC 批量刷写固件。仅适合所有 CAN 设备硬件版本相同的情况。 \\
+\midrule
+\button{Firmware: Read Version} &
+读取当前控制器固件版本。 \\
+\midrule
+\button{Firmware: Cancel} &
+取消固件上传。 \\
+\midrule
+\button{Firmware: Changelog} &
+显示固件更新日志。 \\
+\midrule
+\button{Firmware: Download/Re-download Archive} &
+下载或重新下载固件归档。需要网络可用。 \\
+\midrule
+\button{SWD: Connect / Connect Internal} &
+通过 SWD 连接外部 MCU，或连接内部 NRF5x MCU。 \\
+\midrule
+\button{SWD: Disconnect / Reset} &
+断开 SWD 连接或复位目标 MCU。 \\
+\midrule
+\button{SWD: Choose File} &
+选择要写入的固件或数据文件。 \\
+\midrule
+\button{SWD: Erase Only / Erase \& Upload / Cancel} &
+擦除、擦除后上传或取消 SWD 操作。 \\
+\midrule
+\button{SWD: UICR Read All / Write All / Erase} &
+读取、写入或擦除 NRF UICR 配置区域。误操作可能影响启动和引脚配置。 \\
+\midrule
+\button{ESP Prog: Serial Refresh / Connect / Disconnect} &
+刷新、连接或断开 ESP 编程串口。 \\
+\midrule
+\button{ESP Prog: Choose Bootloader / Partition / App} &
+选择 ESP 的 bootloader、partition table 和 app 镜像。 \\
+\midrule
+\button{ESP Prog: Flash using USB} &
+通过 USB 刷写 ESP。 \\
+\midrule
+\button{ESP Prog: Flash using Bootloader} &
+通过已有 bootloader 刷写。要求 VESC 固件已经存在并支持。 \\
+\midrule
+\button{ESP Prog: Erase Lisp / Erase QML} &
+擦除控制器中存储的 Lisp 或 QML 内容。 \\
+\midrule
+\button{VESC Package: Install / Uninstall Current} &
+安装选中的 VESC Package，或卸载当前 package。安装通常会先卸载旧 package。 \\
+\midrule
+\button{VESC Package: Choose Load / Choose Lisp / Choose QML / Choose Output} &
+选择 package 输入文件、Lisp 文件、QML 文件或输出路径。 \\
+\midrule
+\button{VESC Package: Save Package} &
+把当前选择的文件打包保存为 package。 \\
+\midrule
+\button{VESC Package: Update Archive} &
+更新 package 归档。需要网络可用。 \\
+\bottomrule
+\end{longtable}
+
+\section{Lisp 与 QML 脚本页面}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.7cm}
+                  >{\raggedright\arraybackslash}p{9.5cm}}
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endfirsthead
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endhead
+\button{Lisp: Run / Stop} &
+启动或停止 Lisp evaluator。 \\
+\midrule
+\button{Lisp: Upload} &
+把 Lisp 代码上传到 flash，持久保存，并在每次启动时运行。 \\
+\midrule
+\button{Lisp: Stream} &
+流式发送 Lisp 代码。速度更快、不持久保存，但不支持 imports。 \\
+\midrule
+\button{Lisp: Read} &
+从已连接 VESC 读取现有 Lisp 代码。 \\
+\midrule
+\button{Lisp: Erase} &
+擦除控制器里的 Lisp 应用，并阻止下次启动自动运行。 \\
+\midrule
+\button{Lisp: Info / Help / REPL Help} &
+显示 Lisp 信息、帮助，或在 REPL 中打印可用命令。 \\
+\midrule
+\button{Lisp: Open Recent / Remove / Clear} &
+打开最近文件、从最近列表移除所选文件、清空最近文件列表。不会删除磁盘上的源文件。 \\
+\midrule
+\button{Lisp: Open Example} &
+打开示例 Lisp 文件。 \\
+\midrule
+\button{QML Scripting: Run / Window / Reload \& Run / Fullscreen / Stop} &
+在面板或独立窗口运行 QML UI，重新加载并运行，切换全屏，或停止运行。 \\
+\midrule
+\button{QML Scripting: Help} &
+显示 QML 脚本页面帮助。 \\
+\midrule
+\button{QML Scripting: Open Recent / Remove / Clear / Open Example} &
+管理最近文件和示例文件。 \\
+\midrule
+\button{QML Scripting: Export Array HW / Export Array App} &
+把 QML 内容导出为 C 数组，用于硬件或应用侧集成。 \\
+\midrule
+\button{QML Scripting: Calculate Size} &
+计算压缩后的 QML 大小。 \\
+\midrule
+\button{QML Scripting: Open Qmlui HW / Open Qmlui App} &
+打开硬件侧或应用侧 QML UI。 \\
+\midrule
+\button{QML Scripting: Erase \& Upload / Erase Only} &
+擦除并上传 QML UI，或只擦除已有 QML UI。 \\
+\bottomrule
+\end{longtable}
+
+\section{分析、实验和对比工具}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.6cm}
+                  >{\raggedright\arraybackslash}p{9.6cm}}
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endfirsthead
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endhead
+\button{Experiments: Current Run / Duty Run / RPM Run} &
+运行对应的实验测试，分别按电流、占空比或转速方式驱动。测试前必须确认电机安全。 \\
+\midrule
+\button{Experiments: Stop} &
+停止实验测试。主窗口 Stop 也会调用实验页停止逻辑。 \\
+\midrule
+\button{Experiments: Open / Compare} &
+打开实验数据，或加载另一组数据用于对比。 \\
+\midrule
+\button{Experiments: CSV / PDF / PNG} &
+导出实验数据或图表。 \\
+\midrule
+\button{Experiments: Victron Refresh / Connect / Disconnect} &
+刷新、连接或断开 Victron 设备。 \\
+\midrule
+\button{Motor Comparison: Run} &
+运行电机对比测试或计算流程。 \\
+\midrule
+\button{Motor Comparison: QML Choose / Run / Stop} &
+选择、运行或停止对比页面中的 QML。 \\
+\midrule
+\button{Motor Comparison: Save Plot PDF / PNG} &
+把对比图保存为 PDF 或 PNG。 \\
+\midrule
+\button{Motor Comparison: Get Gearing from Config} &
+从电机配置中读取传动比相关参数。 \\
+\midrule
+\button{Motor Comparison: Choose Config / Load Config} &
+选择电机配置文件，并加载到 VESC Tool。 \\
+\midrule
+\button{Log Analysis: Browse / Open Current} &
+打开 CSV 日志文件，或打开 Realtime Data 页面当前日志。 \\
+\midrule
+\button{Log Analysis: Play / Center} &
+实时播放日志，或缩放到轨迹中心。 \\
+\midrule
+\button{Log Analysis: Open Selected / Refresh / Up} &
+浏览本地日志目录，打开所选日志，刷新列表或返回上级目录。 \\
+\midrule
+\button{Log Analysis: VESC Log Open / Refresh / Up / Cancel / Save As / Delete} &
+浏览、打开、刷新、下载、保存或删除控制器上的日志。 \\
+\midrule
+\button{Log Analysis: Save Map PDF / PNG} &
+导出地图图像。 \\
+\midrule
+\button{Log Analysis: Save Plot PDF / PNG / CSV} &
+导出曲线图或所有数据。 \\
+\midrule
+\button{CAN Analyzer: Start Update} &
+启动 CAN baud 或 CAN 分析相关更新。 \\
+\midrule
+\button{CAN Analyzer: Send} &
+发送手动构造的 CAN 帧。 \\
+\midrule
+\button{CAN Analyzer: Clear} &
+清空接收列表。 \\
+\midrule
+\button{Setup Calculators: Add Setup / Remove Setup} &
+在设置计算器中添加或移除一组计算配置。 \\
+\bottomrule
+\end{longtable}
+
+\section{Display Tool 按钮}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.2cm}
+                  >{\raggedright\arraybackslash}p{10cm}}
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endfirsthead
+\toprule
+按钮 & 功能和操作说明 \\
+\midrule
+\endhead
+\button{Update} &
+更新显示区域或尺寸设置。页面中有多个 Update，分别对应不同区域。 \\
+\midrule
+\button{Export Font} &
+导出当前字体。 \\
+\midrule
+\button{Save to Layer 2} &
+把 overlay 保存到图像 layer 2。Layer 2 可以独立开关。 \\
+\midrule
+\button{Import Font} &
+导入字体。 \\
+\midrule
+\button{Apply} &
+应用字体和相关设置。 \\
+\bottomrule
+\end{longtable}
+
+\section{哪些按钮最容易误操作}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.5cm}
+                  >{\raggedright\arraybackslash}p{9.7cm}}
+\toprule
+高风险按钮 & 为什么要小心 \\
+\midrule
+\endfirsthead
+\toprule
+高风险按钮 & 为什么要小心 \\
+\midrule
+\endhead
+\button{Current / Duty cycle / Speed / Position} &
+会直接控制电机，可能让电机突然转动。 \\
+\midrule
+\button{Brake current / Handbrake current} &
+会触发电制动，机械系统可能突然受力。 \\
+\midrule
+\button{Keyboard Control} &
+启用后方向键会控制电机。焦点不在编辑框时尤其要注意。 \\
+\midrule
+\button{Write Motor/App Configuration} &
+会把当前参数写进控制器，错误参数可能导致电机无法正常工作。 \\
+\midrule
+\button{Restore Configuration Including CAN} &
+会批量恢复多控制器配置，CAN ID 对不上时容易写错设备。 \\
+\midrule
+\button{Firmware Upload / Upload All} &
+刷错硬件版本可能导致控制器无法启动，Upload All 只适合同硬件版本的 CAN 网络。 \\
+\midrule
+\button{Erase Lisp / Erase QML / Erase Only} &
+会删除控制器中已有脚本或 UI 内容。 \\
+\midrule
+\button{BMS Cal Zero Current} &
+必须在确认无充放电电流时使用，否则零点校准会错误。 \\
+\bottomrule
+\end{longtable}
+
+\section{快速查找源码}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.5cm}
+                  >{\raggedright\arraybackslash}p{9.7cm}}
+\toprule
+想查的按钮 & 主要源码位置 \\
+\midrule
+\endfirsthead
+\toprule
+想查的按钮 & 主要源码位置 \\
+\midrule
+\endhead
+主窗口工具栏和菜单 &
+\code{mainwindow.ui}、\code{mainwindow.cpp} 中的 \code{on_action..._triggered()}。 \\
+\midrule
+底部电机控制按钮 &
+\code{mainwindow.ui}、\code{mainwindow.cpp} 中的 \code{on_currentButton_clicked()} 等。 \\
+\midrule
+键盘控制 &
+\code{mainwindow.cpp} 中的 \code{MainWindow::eventFilter()} 和 \code{timerSlot()}。 \\
+\midrule
+Connection 页面 &
+\code{pages/pageconnection.ui}、\code{pages/pageconnection.cpp}。 \\
+\midrule
+Realtime Data 页面 &
+\code{pages/pagertdata.ui}、\code{pages/pagertdata.cpp}。 \\
+\midrule
+Sampled Data 页面 &
+\code{pages/pagesampleddata.ui}、\code{pages/pagesampleddata.cpp}。 \\
+\midrule
+Firmware 页面 &
+\code{pages/pagefirmware.ui}、\code{pages/pagefirmware.cpp}。 \\
+\midrule
+Lisp 和 QML 脚本页面 &
+\code{pages/pagelisp.*}、\code{pages/pagescripting.*}。 \\
+\midrule
+真正发给控制器的命令 &
+\code{commands.cpp}、\code{vescinterface.cpp}、\code{packet.cpp}。 \\
+\bottomrule
+\end{longtable}
+
+\end{document}

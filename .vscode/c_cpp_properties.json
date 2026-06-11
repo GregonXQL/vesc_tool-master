@@ -1,0 +1,45 @@
+{
+  "configurations": [
+    {
+      "name": "macos-clang-arm64",
+      "includePath": [
+        "${workspaceFolder}/",
+        "${workspaceFolder}/**",
+        "${workspaceFolder}/build/macos/obj",
+        "/Users/gregon/anaconda3/include/qt",
+        "/Users/gregon/anaconda3/include/qt/QtCore",
+        "/Users/gregon/anaconda3/include/qt/QtGui",
+        "/Users/gregon/anaconda3/include/qt/QtGui/5.15.2",
+        "/Users/gregon/anaconda3/include/qt/QtGui/5.15.2/QtGui",
+        "/Users/gregon/anaconda3/include/qt/QtWidgets",
+        "/Users/gregon/anaconda3/include/qt/QtNetwork",
+        "/Users/gregon/anaconda3/include/qt/QtQuick",
+        "/Users/gregon/anaconda3/include/qt/QtQuickControls2",
+        "/Users/gregon/anaconda3/include/qt/QtQuickWidgets",
+        "/Users/gregon/anaconda3/include/qt/QtQml",
+        "/Users/gregon/anaconda3/include/qt/QtQmlModels",
+        "/Users/gregon/anaconda3/include/qt/QtSvg",
+        "/Users/gregon/anaconda3/include/qt/QtSerialPort",
+        "/Users/gregon/anaconda3/include/qt/QtBluetooth",
+        "/Users/gregon/anaconda3/include/qt/QtPositioning",
+        "/Users/gregon/anaconda3/include/qt/QtGamepad"
+      ],
+      "defines": [
+        "VT_VERSION=6.06",
+        "VT_INTRO_VERSION=1",
+        "VT_CONFIG_VERSION=4",
+        "VT_IS_TEST_VERSION=2",
+        "VT_GIT_COMMIT=",
+        "HAS_BLUETOOTH",
+        "HAS_POS",
+        "HAS_SERIALPORT",
+        "HAS_GAMEPAD",
+        "VER_NEUTRAL"
+      ],
+      "compilerPath": "/usr/bin/clang++",
+      "cppStandard": "c++11",
+      "intelliSenseMode": "macos-clang-arm64"
+    }
+  ],
+  "version": 4
+}

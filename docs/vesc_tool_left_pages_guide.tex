@@ -1,0 +1,773 @@
+\documentclass[UTF8,a4paper,11pt]{ctexart}
+
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{listings}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  urlcolor=blue!60!black
+}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  columns=fullflexible,
+  frame=single
+}
+
+\title{VESC Tool 左侧栏目功能与源码对应说明}
+\author{为初学电机控制的读者整理}
+\date{\today}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\pagefile}[1]{\texttt{#1}}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+\newpage
+
+\section{这份文档解决什么问题}
+
+VESC Tool 是用来配置、调试和刷写 VESC 电机控制器的软件。你可以把它理解成一个“电机控制器的设置面板”。真实的电机、电池、传感器和遥控输入都接在控制器上；VESC Tool 通过 USB、蓝牙、串口、TCP 或 CAN 等方式连接控制器，然后读取或写入配置、显示实时数据、更新固件、运行脚本和做诊断。
+
+如果你对电机很陌生，可以先记住三个层次：
+
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{电机本体}：真正旋转的东西。常见有 BLDC、FOC 控制的三相无刷电机、直流电机等。
+  \item \textbf{电机控制器}：夹在电池和电机之间的电子设备。它决定给电机多少电流、什么时候换相、如何刹车、如何限流、如何保护。
+  \item \textbf{VESC Tool}：电脑或手机上的配置工具。它本身不直接驱动电机，而是告诉控制器应该怎样驱动电机。
+\end{itemize}
+
+软件左侧的栏目就是不同功能页面的入口。源码上，这些栏目主要在 \code{mainwindow.cpp} 的 \code{MainWindow::reloadPages()} 中创建；左侧列表控件是 \code{mainwindow.ui} 里的 \code{pageList}，右侧页面容器是 \code{pageWidget}。每个栏目通常对应 \code{pages/} 目录下的一组三个文件：
+
+\begin{lstlisting}
+pages/pagexxx.h
+pages/pagexxx.cpp
+pages/pagexxx.ui
+\end{lstlisting}
+
+\code{.h} 声明页面类，\code{.cpp} 写页面逻辑，\code{.ui} 是 Qt Designer 生成的界面布局。少数栏目对应 \code{widgets/}、\code{display\_tool/} 或 \code{esp32/} 里的代码。
+
+\section{左侧栏目是如何和代码连起来的}
+
+核心位置：
+
+\begin{itemize}[leftmargin=2em]
+  \item \code{mainwindow.ui}：定义主窗口。左侧列表是 \code{QListWidget pageList}，右侧页面区是 \code{QStackedWidget pageWidget}。
+  \item \code{mainwindow.cpp}：\code{MainWindow::reloadPages()} 里按顺序创建每个页面，再调用 \code{addPageItem()} 把栏目加入左侧。
+  \item \code{mainwindow.cpp}：\code{on\_pageList\_currentRowChanged()} 里根据左侧选中的行号切换右侧页面。
+  \item \code{mainwindow.h}：包含所有页面类头文件，并保存成员指针，例如 \code{PageConnection *mPageConnection;}。
+  \item \code{pages/pages.pri}：把所有页面的 \code{.cpp/.h/.ui} 加入 qmake 工程。
+\end{itemize}
+
+简化后的逻辑如下：
+
+\begin{lstlisting}[language=C++]
+mPageConnection = new PageConnection(this);
+mPageConnection->setVesc(mVesc);
+ui->pageWidget->addWidget(mPageConnection);
+addPageItem(tr("Connection"), theme + "icons/Connected-96.png", "", true);
+\end{lstlisting}
+
+这表示：
+
+\begin{itemize}[leftmargin=2em]
+  \item 创建一个连接页面 \code{PageConnection}。
+  \item 把全局的 \code{VescInterface} 传给它，让它可以和控制器通信。
+  \item 把页面放进右侧的 \code{pageWidget}。
+  \item 在左侧列表加入一个名叫 \code{Connection} 的栏目。
+\end{itemize}
+
+\section{入门概念：配置、实时数据、固件和脚本}
+
+为了看懂左侧栏目，先解释几个常见词。
+
+\subsection{Motor Configuration}
+
+Motor Configuration，简称 \code{mcconf}，可以理解为“电机和功率级怎么工作”的配置。比如：
+
+\begin{itemize}[leftmargin=2em]
+  \item 电机类型是什么。
+  \item 最大电流、电池最大电流、刹车电流是多少。
+  \item FOC 参数、传感器、PID 控制器怎么设置。
+  \item 温度、电压、电流保护阈值是多少。
+\end{itemize}
+
+这些配置如果错了，轻则电机转不顺，重则可能损坏电机、控制器或电池。
+
+\subsection{App Configuration}
+
+App Configuration，简称 \code{appconf}，可以理解为“用户输入和控制方式”的配置。比如：
+
+\begin{itemize}[leftmargin=2em]
+  \item 用遥控器 PPM 控制，还是用 ADC 油门把手控制。
+  \item UART 串口外设怎么通信。
+  \item NRF 无线遥控、VESC Remote、PAS 踏频传感器如何映射到油门。
+  \item 输入信号的死区、曲线、刹车模式、反向模式怎么设置。
+\end{itemize}
+
+简单说，\code{mcconf} 偏“电机怎么被驱动”，\code{appconf} 偏“人或外部设备怎么命令控制器”。
+
+\subsection{Realtime Data 和 Sampled Data}
+
+Realtime Data 是实时状态数据，例如电流、转速、电压、温度、功率等，适合观察设备当前是否正常。
+
+Sampled Data 是采样波形数据，通常用于更细地看电流、电压、换相、FOC 等控制细节。它更偏调试和分析。
+
+\subsection{Firmware}
+
+Firmware 是烧录在控制器里的程序。VESC Tool 是电脑上的工具，Firmware 是控制器真正运行的代码。Firmware 页面负责更新控制器里的固件。
+
+\section{右侧工具栏和快捷控制区说明}
+
+除了左侧页面列表，VESC Tool 主界面还有两块很容易被新手忽略、但实际很重要的快捷区域：
+
+\begin{itemize}[leftmargin=2em]
+  \item \textbf{右侧竖向工具栏}：连接、读取配置、写入配置、开启实时数据、开启键盘控制等常用动作。
+  \item \textbf{底部或右下方即时控制区}：Duty、Current、Speed、Position、Brake 等直接控制电机运动的按钮和数值框。
+\end{itemize}
+
+这些控件主要定义在 \code{mainwindow.ui} 中。按钮点击后的逻辑主要在 \code{mainwindow.cpp} 中，例如 \code{on\_dutyButton\_clicked()}、\code{on\_currentButton\_clicked()}、\code{eventFilter()} 等函数。
+
+\subsection{安全提示：这些控件可能让电机立刻转动}
+
+右侧和底部的快捷控制不是“普通设置按钮”。其中一部分会直接向控制器发送运动命令。只要控制器已连接、电机已上电、配置允许输出，点击按钮或按键盘快捷键就可能让电机立刻转动。
+
+对新手，建议遵守下面的顺序：
+
+\begin{enumerate}[leftmargin=2em]
+  \item 第一次测试时让电机离地，或确保轮子不会带动车体移动。
+  \item 先用很小的电流值，例如 1A 到 3A，而不是一开始就用很大电流。
+  \item 手放在停止按钮附近，随时准备按 \code{Stop} 或键盘 \code{Esc}。
+  \item 不确定某个按钮含义时，不要在带负载、带人、带传动机构的状态下测试。
+\end{enumerate}
+
+\subsection{右侧竖向工具栏}
+
+右侧竖向工具栏在 \code{mainwindow.ui} 里是 \code{QToolBar mainToolBar}，工具栏区域是 \code{RightToolBarArea}。它按顺序加入了多个 \code{QAction}。这些 action 的图标在 \code{mainwindow.cpp} 构造函数里设置，真正触发后的逻辑分散在 \code{on\_action...()} 槽函数中。
+
+\begin{longtable}{p{3.4cm}p{7.3cm}p{4.6cm}}
+\toprule
+\textbf{工具栏动作} & \textbf{新手理解} & \textbf{主要代码位置} \\
+\midrule
+\endhead
+Reconnect & 重新连接上一次使用的连接方式。比如你刚才连过 USB 串口，断开后可以尝试快速重连。 & \code{mainwindow.ui} 中 \code{actionReconnect}；逻辑在 \code{mainwindow.cpp} 的 \code{on\_actionReconnect\_triggered()} \\
+Disconnect & 断开当前连接。断开后软件不能继续读取状态或发送控制命令。 & \code{actionDisconnect}；\code{on\_actionDisconnect\_triggered()} \\
+Read motor configuration & 从控制器读取电机配置，也就是读取 \code{mcconf}。读取后页面上显示的是控制器当前真实配置。 & \code{actionReadMcconf}；\code{on\_actionReadMcconf\_triggered()} \\
+Read default motor configuration & 读取默认电机配置。它不是读取当前控制器设置，而是加载默认值，用于恢复或参考。 & \code{actionReadMcconfDefault}；\code{on\_actionReadMcconfDefault\_triggered()} \\
+Write motor configuration & 把当前软件界面里的电机配置写入控制器。这个动作会改变控制器实际行为。 & \code{actionWriteMcconf}；\code{on\_actionWriteMcconf\_triggered()} \\
+Read app configuration & 从控制器读取应用配置，也就是读取 \code{appconf}。 & \code{actionReadAppconf}；\code{on\_actionReadAppconf\_triggered()} \\
+Read default app configuration & 读取默认应用配置，用于参考或恢复。 & \code{actionReadAppconfDefault}；\code{on\_actionReadAppconfDefault\_triggered()} \\
+Write app configuration & 把当前应用配置写入控制器。比如 PPM、ADC、UART 等输入方式的变化会在这里写入。 & \code{actionWriteAppconf}；\code{on\_actionWriteAppconf\_triggered()} \\
+Keyboard Control & 开启键盘控制。开启后方向键和 Page Down 会直接发送电机控制命令。 & \code{actionKeyboardControl}；按键逻辑在 \code{eventFilter()} 和 \code{timerSlot()} \\
+Gamepad Control & 开启手柄控制。是否真正可用还取决于系统和偏好设置中的手柄支持。 & \code{actionGamepadControl}；\code{on\_actionGamepadControl\_triggered()} \\
+Realtime Data & 开启或关闭电机实时数据流。开启后软件持续向控制器请求电压、电流、转速、温度等数据。 & \code{actionRtData}；定时请求逻辑在主窗口和命令层 \\
+Realtime App Data & 开启或关闭应用层实时数据流。它偏 app 输入状态，例如遥控输入、ADC 输入等。 & \code{actionRtDataApp} \\
+IMU & 开启或关闭 IMU 数据轮询。用于姿态、加速度、角速度等数据。 & \code{actionIMU} \\
+BMS & 开启或关闭 BMS 数据轮询。用于电池管理系统数据。 & \code{actionrtDataBms} \\
+Send Alive & 持续发送 alive 信号。很多控制器为了安全，如果一段时间没收到控制命令会自动停止输出；alive 用于告诉控制器“上位机还活着”。 & \code{actionSendAlive} \\
+CAN Forward & 开启 CAN 转发。开启后当前通信会转发到 CAN 总线上的其他 VESC 设备。 & \code{actionCanFwd}；\code{on\_actionCanFwd\_triggered()} \\
+\bottomrule
+\end{longtable}
+
+\subsection{底部即时控制区}
+
+底部即时控制区由一排数值框和按钮组成。数值框决定命令参数，旁边按钮负责把这个参数发送给控制器。
+
+这些控件在 \code{mainwindow.ui} 里，例如 \code{dutyBox}、\code{currentBox}、\code{speedBox}、\code{posBox}、\code{brakeCurrentBox}、\code{handbrakeBox}。按钮对应 \code{dutyButton}、\code{currentButton}、\code{speedButton}、\code{posButton}、\code{brakeCurrentButton}、\code{handbrakeButton}、\code{fullBrakeButton}、\code{stopButton}。
+
+\begin{longtable}{p{3.2cm}p{4cm}p{7.4cm}}
+\toprule
+\textbf{控件} & \textbf{代码名} & \textbf{作用解释} \\
+\midrule
+\endhead
+Duty cycle & \code{dutyBox} + \code{dutyButton} & Duty 是占空比，可以粗略理解成“给电机输出多大比例的电压”。范围在界面里是 -1 到 1。点击按钮后调用 \code{setDutyCycle()}。对新手来说，Duty 控制比较直接，负值可能代表反向，过大可能让电机突然加速。 \\
+Current & \code{currentBox} + \code{currentButton} & Current 是电流控制。电流和电机扭矩关系很密切，可以粗略理解成“给电机多大推力”。点击按钮后调用 \code{setCurrent()}。初次测试建议用很小电流。 \\
+Speed & \code{speedBox} + \code{speedButton} & Speed 是转速控制，单位是 RPM。点击按钮后调用 \code{setRpm()}，控制器会尝试让电机达到目标转速。它依赖电机配置、传感器或估算状态，配置不对时可能效果不好。 \\
+Position & \code{posBox} + \code{posButton} & Position 是位置控制，单位是角度。点击按钮后调用 \code{setPos()}。它通常需要位置反馈或合适的控制配置，不是所有场景都能稳定工作。 \\
+Brake current & \code{brakeCurrentBox} + \code{brakeCurrentButton} & Brake current 是刹车电流。点击按钮后调用 \code{setCurrentBrake()}。它让控制器用电机产生制动力。制动能量可能回灌电池，所以电池和控制器配置必须合理。 \\
+Handbrake current & \code{handbrakeBox} + \code{handbrakeButton} & Handbrake 是手刹类制动命令。点击按钮后调用 \code{setHandbrake()}。它更像“保持/锁住”的制动请求，具体效果取决于固件和电机控制模式。 \\
+Full brake & \code{fullBrakeButton} & 全力刹车按钮。它是更强的紧急制动类操作。新手不要把它当普通停止按钮乱点，尤其在高速或大惯量负载下。 \\
+Stop / Switch off & \code{stopButton} & 停止输出按钮。点击后会关闭当前输出，键盘 \code{Esc} 也会触发它的点击效果。遇到不确定情况，优先使用这个。 \\
+Duty display & \code{dispDuty} & 显示当前占空比状态。它是显示条，不是输入按钮。 \\
+Current display & \code{dispCurrent} & 显示当前电流状态。它是显示条，不是输入按钮。 \\
+\bottomrule
+\end{longtable}
+
+对应源码中最直接的按钮槽函数如下：
+
+\begin{lstlisting}[language=C++]
+void MainWindow::on_dutyButton_clicked() {
+    mVesc->commands()->setDutyCycle(ui->dutyBox->value());
+}
+
+void MainWindow::on_currentButton_clicked() {
+    mVesc->commands()->setCurrent(ui->currentBox->value());
+}
+
+void MainWindow::on_speedButton_clicked() {
+    mVesc->commands()->setRpm(int(ui->speedBox->value()));
+}
+
+void MainWindow::on_posButton_clicked() {
+    mVesc->commands()->setPos(ui->posBox->value());
+}
+\end{lstlisting}
+
+完整函数位于 \code{mainwindow.cpp} 的 \code{on\_dutyButton\_clicked()} 到 \code{on\_handbrakeButton\_clicked()} 一段。它们都会在发送命令后勾选 \code{actionSendAlive}，表示软件会继续给控制器发送 alive 信号，避免控制器因为通信超时立即停止。
+
+\subsection{Keyboard Control：键盘快捷控制}
+
+工具栏里的 \code{Keyboard Control} 打开后，主窗口的 \code{eventFilter()} 会拦截部分按键，并直接转换成电机命令。注意：只有已连接控制器时才会处理；如果焦点在文本编辑框里，键盘控制会被临时禁用，避免你打字时误控电机。
+
+\begin{longtable}{p{3.5cm}p{8cm}p{3.4cm}}
+\toprule
+\textbf{按键} & \textbf{作用} & \textbf{代码位置} \\
+\midrule
+\endhead
+\code{Esc} & 触发 \code{stopButton->animateClick()}，相当于按停止按钮。即使没有打开 Keyboard Control，这个按键也会被处理。 & \code{eventFilter()} \\
+\code{Up} 上方向键 & 按下时发送正电流命令：\code{setCurrent(currentBox 的值)}。松开时发送 \code{setCurrent(0.0)}。 & \code{eventFilter()} \\
+\code{Down} 下方向键 & 按下时发送负电流命令：\code{setCurrent(-currentBox 的值)}。可以理解成反向扭矩或反向输出，具体效果取决于配置。松开时回到 0。 & \code{eventFilter()} \\
+\code{Right} 右方向键 & 进入 Duty 键盘控制逻辑。单独按右键时，Duty 会缓慢爬升到较低正向输出。 & \code{eventFilter()}、\code{timerSlot()} \\
+\code{Left} 左方向键 & 进入 Duty 键盘控制逻辑。单独按左键时，Duty 会缓慢爬升到较低反向输出。 & \code{eventFilter()}、\code{timerSlot()} \\
+\code{Right + Left} 同时按 & 如果先按一个方向键再同时按另一个，Duty 会继续向更高输出爬升。源码里正向目标约为 \code{0.9}，反向高输出目标约为 \code{-0.3}。 & \code{timerSlot()} \\
+\code{Page Down} & 按下时发送刹车电流命令：\code{setCurrentBrake(-currentBox 的值)}；松开时发送 \code{setCurrent(0.0)}。界面提示说它使用左下角 Current 数值作为刹车电流。 & \code{eventFilter()} \\
+\bottomrule
+\end{longtable}
+
+键盘 Duty 控制里有几个固定参数：
+
+\begin{lstlisting}[language=C++]
+const double lowPower = 0.18;
+const double lowPowerRev = 0.1;
+const double highPower = 0.9;
+const double highPowerRev = 0.3;
+const double lowStep = 0.02;
+const double highStep = 0.01;
+\end{lstlisting}
+
+这些参数的意思是：方向键不会瞬间把 Duty 跳到目标值，而是每次定时器触发时逐步靠近目标。这比突然给一个很大的 Duty 温和一些，但仍然可能让电机明显加速，所以不能当作安全保护。
+
+\subsection{Gamepad Control：手柄控制}
+
+\code{Gamepad Control} 是工具栏里的另一个可选控制方式。它的开关动作在 \code{on\_actionGamepadControl\_triggered(bool checked)} 中处理，并写入 \code{Preferences}。
+
+简单理解，它允许使用游戏手柄作为输入设备来控制 VESC。是否可用取决于 Qt Gamepad 支持、系统是否识别手柄，以及偏好设置里是否启用。因为手柄输入也可能直接控制电机，新手第一次测试时同样应该让电机离地，并把电流限制调低。
+
+\section{所有左侧栏目详解}
+
+\subsection{Welcome \& Wizards}
+
+\textbf{界面名称：} \code{Welcome \& Wizards}
+
+\textbf{主要文件：} \pagefile{pages/pagewelcome.h}、\pagefile{pages/pagewelcome.cpp}、\pagefile{pages/pagewelcome.ui}
+
+这是软件的欢迎页和向导入口。对新手来说，这通常是最友好的开始位置。它会提供一些半自动流程，例如电机设置向导、App 设置向导、FOC 自动检测等。
+
+你可以把向导理解为“软件一步一步问你问题，然后帮你填配置”。比如 FOC 电机检测会让控制器给电机施加小信号，测量电机参数，再生成较合理的初始配置。对陌生用户来说，这比直接手动改几十个参数安全得多。
+
+源码上，主窗口里还把菜单动作连接到了这个页面的槽函数，例如 \code{startSetupWizardFocQml()}、\code{startSetupWizardMotor()}、\code{startSetupWizardApp()}。
+
+\subsection{Connection}
+
+\textbf{界面名称：} \code{Connection}
+
+\textbf{主要文件：} \pagefile{pages/pageconnection.h}、\pagefile{pages/pageconnection.cpp}、\pagefile{pages/pageconnection.ui}
+
+这个页面负责连接控制器。没有连接之前，很多配置读写、实时数据和固件操作都无法工作。
+
+常见连接方式包括 USB 串口、蓝牙、TCP、CAN 相关连接等。对新手来说，最常见流程是插上 USB，选择串口，点击连接，然后读取控制器配置。
+
+这个页面背后会使用 \code{VescInterface} 和 \code{Commands} 等通信层代码。页面本身负责界面按钮、端口列表、连接状态显示；真正的数据收发由 \code{vescinterface.*}、\code{commands.*}、\code{packet.*} 等底层文件承担。
+
+\subsection{Firmware}
+
+\textbf{界面名称：} \code{Firmware}
+
+\textbf{主要文件：} \pagefile{pages/pagefirmware.h}、\pagefile{pages/pagefirmware.cpp}、\pagefile{pages/pagefirmware.ui}
+
+Firmware 页面用来查看和刷写控制器固件。固件是控制器内部运行的程序，决定它支持哪些功能、哪些硬件、哪些通信协议。
+
+对新手来说，这个页面要谨慎使用。刷错固件可能导致控制器无法正常工作，甚至需要重新进入 bootloader 或使用编程器恢复。通常只有在以下情况才需要动它：
+
+\begin{itemize}[leftmargin=2em]
+  \item 新买的控制器需要升级到某个版本。
+  \item 你明确知道自己的硬件型号，需要刷匹配固件。
+  \item 开发或测试自定义固件。
+\end{itemize}
+
+页面会和固件资源文件、配置解析器、命令通信层配合工作。项目里固件资源相关文件包括 \code{res\_fw\_bms.qrc}、\code{res/firmwares\_esp/res\_fw\_esp.qrc} 等。
+
+\subsection{VESC Packages}
+
+\textbf{界面名称：} \code{VESC Packages}
+
+\textbf{主要文件：} \pagefile{pages/pagevescpackage.h}、\pagefile{pages/pagevescpackage.cpp}、\pagefile{pages/pagevescpackage.ui}
+
+VESC Package 可以理解为打包后的扩展内容或应用包，可能包含脚本、资源、配置和描述信息。这个页面用于管理、上传或配置这类 package。
+
+对普通新手来说，这不是最先需要掌握的页面。它更偏高级扩展：例如某个项目需要把一套自定义逻辑和界面一起部署到 VESC 上，就可能使用 package。
+
+\subsection{Motor Settings}
+
+\textbf{界面名称：} \code{Motor Settings}
+
+\textbf{主要文件：} \pagefile{pages/pagemotorsettings.h}、\pagefile{pages/pagemotorsettings.cpp}、\pagefile{pages/pagemotorsettings.ui}
+
+这是电机配置的大入口。它不只是一个具体参数页，更像是 Motor Configuration 区域的总页。
+
+你可以从这里开始电机设置流程，例如启动 FOC 向导。电机配置决定控制器怎样给电机供电，所以这是最关键的部分之一。错误的电流、电机类型或检测参数都可能导致电机抖动、发热、无法启动甚至损坏硬件。
+
+\subsection{Motor / General}
+
+\textbf{界面名称：} \code{General}
+
+\textbf{主要文件：} \pagefile{pages/pagemotor.h}、\pagefile{pages/pagemotor.cpp}、\pagefile{pages/pagemotor.ui}
+
+这是电机通用参数页。这里一般放不局限于某一种控制方式的电机参数，例如电流限制、电压限制、温度限制、转速限制、故障保护等。
+
+可以把它理解成“控制器开车时必须遵守的基本规则”。例如最大电机电流决定电机最多能输出多大扭矩；电池电流限制决定从电池最多取多少电；温度限制决定过热时如何降额或停机。
+
+\subsection{Motor / BLDC}
+
+\textbf{界面名称：} \code{BLDC}
+
+\textbf{主要文件：} \pagefile{pages/pagebldc.h}、\pagefile{pages/pagebldc.cpp}、\pagefile{pages/pagebldc.ui}
+
+BLDC 是无刷直流电机的一种传统控制方式。这里的 BLDC 页面主要用于设置 BLDC 模式相关参数。
+
+如果你刚接触电机，可以这样理解：三相无刷电机需要控制器按一定顺序给三个相线通电，电机才会持续转动。BLDC 控制通常更接近“按位置换相”，而 FOC 更接近“连续控制磁场方向”。现代 VESC 使用中，FOC 往往更常见、更平顺。
+
+\subsection{Motor / DC}
+
+\textbf{界面名称：} \code{DC}
+
+\textbf{主要文件：} \pagefile{pages/pagedc.h}、\pagefile{pages/pagedc.cpp}、\pagefile{pages/pagedc.ui}
+
+DC 页面用于直流电机相关配置。直流电机结构和三相无刷电机不同，控制方式也不同。
+
+普通直流电机通常只有两根主要电源线，调速多靠改变平均电压或电流；三相无刷电机则有三根相线，需要更复杂的换相或 FOC 控制。这个页面只有在你的硬件和固件支持 DC 电机控制时才有意义。
+
+\subsection{Motor / FOC}
+
+\textbf{界面名称：} \code{FOC}
+
+\textbf{主要文件：} \pagefile{pages/pagefoc.h}、\pagefile{pages/pagefoc.cpp}、\pagefile{pages/pagefoc.ui}
+
+FOC 是 Field Oriented Control，中文常叫磁场定向控制。它是现代电机控制中非常重要的一种方法，适合三相无刷电机。
+
+新手可以把 FOC 理解为：控制器不是简单地“轮流给三相通电”，而是持续计算电机转子位置和电流方向，让产生扭矩的磁场方向尽量合适。这样通常能带来更平顺、更安静、更高效的控制效果。
+
+FOC 页面会涉及电机电阻、电感、磁链、观测器、传感器、检测流程等参数。很多参数不建议新手随意手改，最好通过向导检测生成。
+
+\subsection{Motor / GPDrive}
+
+\textbf{界面名称：} \code{GPDrive}
+
+\textbf{主要文件：} \pagefile{pages/pagegpd.h}、\pagefile{pages/pagegpd.cpp}、\pagefile{pages/pagegpd.ui}
+
+GPDrive 是一种更专门的驱动模式或配置区域。它不像普通 BLDC/FOC 页面那样适合所有用户，通常用于特定应用或实验性/高级驱动场景。
+
+如果你只是想让常见电机安全转起来，通常先不用研究这个页面。等你明确知道固件和硬件支持 GPDrive，并且项目需要它，再看这里的参数。
+
+\subsection{Motor / PID Controllers}
+
+\textbf{界面名称：} \code{PID Controllers}
+
+\textbf{主要文件：} \pagefile{pages/pagecontrollers.h}、\pagefile{pages/pagecontrollers.cpp}、\pagefile{pages/pagecontrollers.ui}
+
+PID 控制器用于让某个量稳定地跟随目标值。比如：
+
+\begin{itemize}[leftmargin=2em]
+  \item 速度控制：让电机转速接近目标 RPM。
+  \item 位置控制：让电机转到目标位置。
+  \item 电流或扭矩控制：让输出力矩接近目标。
+\end{itemize}
+
+PID 有三个常见参数：P、I、D。P 像“误差越大就越用力拉回来”，I 像“长期偏差要慢慢补偿”，D 像“预测变化趋势，避免冲过头”。调不好会导致响应慢、抖动或震荡。
+
+\subsection{Motor / Additional Info}
+
+\textbf{界面名称：} \code{Additional Info}
+
+\textbf{主要文件：} \pagefile{pages/pagemotorinfo.h}、\pagefile{pages/pagemotorinfo.cpp}、\pagefile{pages/pagemotorinfo.ui}
+
+这个页面用于展示或编辑一些额外电机信息。它通常不是最核心的电流、FOC、PID 参数，而是辅助说明、额外数据或信息类配置。
+
+对新手来说，它的作用类似“电机配置的补充资料页”。如果你在查某个电机或硬件的更多描述性信息，可以看这里。
+
+\subsection{Motor / Experiments}
+
+\textbf{界面名称：} \code{Experiments}
+
+\textbf{主要文件：} \pagefile{pages/pageexperiments.h}、\pagefile{pages/pageexperiments.cpp}、\pagefile{pages/pageexperiments.ui}
+
+Experiments 页面用于做实验和测试。它可能包含一些对电机施加特定控制、记录响应、辅助分析的功能。
+
+这个页面不适合完全不了解硬件状态时随便操作。实验类功能往往会让电机运动或改变输出，因此使用前应确保电机固定、安全、无负载风险，并知道按钮会触发什么。
+
+\subsection{Motor / Comparison}
+
+\textbf{界面名称：} \code{Comparison}
+
+\textbf{主要文件：} \pagefile{pages/pagemotorcomparison.h}、\pagefile{pages/pagemotorcomparison.cpp}、\pagefile{pages/pagemotorcomparison.ui}
+
+这个页面用于电机或数据对比。比如比较不同电机、不同配置、不同测试结果之间的差异。
+
+对新手来说，它不是第一步配置页面，更像是你已经有了多个测试对象或测试结果后，用来整理和比较。
+
+\subsection{App Settings}
+
+\textbf{界面名称：} \code{App Settings}
+
+\textbf{主要文件：} \pagefile{pages/pageappsettings.h}、\pagefile{pages/pageappsettings.cpp}、\pagefile{pages/pageappsettings.ui}
+
+App Settings 是应用配置总入口。这里的“App”不是电脑软件，而是控制器固件里的输入/控制应用。例如 PPM、ADC、UART、Nunchuk、PAS 等。
+
+如果 Motor Settings 解决“电机怎么被驱动”，App Settings 解决“谁来命令电机、命令怎样解释”。例如同一个电机可以由遥控器、油门把手、串口命令或脚本控制，这些都属于 app 配置。
+
+\subsection{App / General}
+
+\textbf{界面名称：} \code{General}
+
+\textbf{主要文件：} \pagefile{pages/pageappgeneral.h}、\pagefile{pages/pageappgeneral.cpp}、\pagefile{pages/pageappgeneral.ui}
+
+App 通用参数页。这里通常放和具体输入方式无关的应用层配置，例如当前启用哪些 app、控制模式、超时、安全行为等。
+
+新手可以理解为“输入系统的总开关和公共规则”。
+
+\subsection{App / PPM}
+
+\textbf{界面名称：} \code{PPM}
+
+\textbf{主要文件：} \pagefile{pages/pageappppm.h}、\pagefile{pages/pageappppm.cpp}、\pagefile{pages/pageappppm.ui}
+
+PPM 常见于遥控接收机。遥控器把油门位置编码成脉宽信号，控制器读取这个信号，再决定输出多少电流、速度或占空比。
+
+这个页面会设置油门范围、中心点、死区、控制类型、刹车行为等。如果遥控器油门方向反了、中心不准、推一点就猛冲，通常要检查这里。
+
+\subsection{App / ADC}
+
+\textbf{界面名称：} \code{ADC}
+
+\textbf{主要文件：} \pagefile{pages/pageappadc.h}、\pagefile{pages/pageappadc.cpp}、\pagefile{pages/pageappadc.ui}
+
+ADC 是模拟电压输入。电动车油门把手、脚踏传感器、旋钮等常把位置转换成一个电压，控制器用 ADC 读取。
+
+这个页面用于把电压范围映射到油门或刹车输出。比如 0.8V 是零油门，3.6V 是满油门。设置错误可能导致上电就有油门，或满油门达不到最大输出。
+
+\subsection{App / UART}
+
+\textbf{界面名称：} \code{UART}
+
+\textbf{主要文件：} \pagefile{pages/pageappuart.h}、\pagefile{pages/pageappuart.cpp}、\pagefile{pages/pageappuart.ui}
+
+UART 是串口通信。外部主控、显示屏、上位机或嵌入式设备可以通过串口给 VESC 发送命令，也可以读取状态。
+
+这个页面主要用于串口 app 的配置。对新手来说，如果你只用 USB 连接电脑配置，不一定需要动 UART；如果你要接 Arduino、ESP32、显示屏或自定义控制器，就可能需要它。
+
+\subsection{App / VESC Remote}
+
+\textbf{界面名称：} \code{VESC Remote}
+
+\textbf{主要文件：} \pagefile{pages/pageappnunchuk.h}、\pagefile{pages/pageappnunchuk.cpp}、\pagefile{pages/pageappnunchuk.ui}
+
+这个页面对应 VESC Remote 或 Nunchuk 类输入设备。它们通常是手持遥控器，把摇杆、按钮或姿态信号发送给控制器。
+
+这里会配置摇杆输入、控制模式、刹车、反向、超时等。对电滑板、电动车遥控场景比较重要。
+
+\subsection{App / Nrf}
+
+\textbf{界面名称：} \code{Nrf}
+
+\textbf{主要文件：} \pagefile{pages/pageappnrf.h}、\pagefile{pages/pageappnrf.cpp}、\pagefile{pages/pageappnrf.ui}
+
+NRF 通常指基于 Nordic nRF 芯片的无线通信相关功能。这个页面用于无线模块或无线遥控相关设置。
+
+如果你的控制器或遥控器没有这类无线模块，通常不用管。若使用无线遥控，配对、地址、通道等问题可能会涉及此页。
+
+\subsection{App / PAS}
+
+\textbf{界面名称：} \code{PAS}
+
+\textbf{主要文件：} \pagefile{pages/pageapppas.h}、\pagefile{pages/pageapppas.cpp}、\pagefile{pages/pageapppas.ui}
+
+PAS 是 Pedal Assist Sensor，常见于电助力自行车。它检测你是否在踩踏、踩踏频率或方向，然后让电机提供助力。
+
+这个页面用于配置踏频传感器、助力比例、响应方式等。对电动自行车项目很重要，对普通遥控车或电滑板通常不需要。
+
+\subsection{App / IMU}
+
+\textbf{界面名称：} \code{IMU}
+
+\textbf{主要文件：} \pagefile{pages/pageappimu.h}、\pagefile{pages/pageappimu.cpp}、\pagefile{pages/pageappimu.ui}
+
+IMU 是惯性测量单元，通常包含陀螺仪和加速度计。App / IMU 页面配置的是应用层如何使用 IMU 数据。
+
+例如平衡车、姿态控制、倾角控制等场景可能使用 IMU。注意它和 \code{IMU Data} 不同：\code{App / IMU} 是配置如何使用 IMU，\code{IMU Data} 是查看 IMU 实时数据。
+
+\subsection{Config0、Config1、Config2}
+
+\textbf{界面名称：} \code{Config0}、\code{Config1}、\code{Config2}
+
+\textbf{主要文件：} \pagefile{pages/pagecustomconfig.h}、\pagefile{pages/pagecustomconfig.cpp}、\pagefile{pages/pagecustomconfig.ui}
+
+这些是自定义配置页面。源码里创建后默认隐藏，只有当连接的设备声明存在自定义配置时才显示。
+
+它们适合扩展硬件或自定义固件。例如某个厂商或项目在标准 VESC 参数之外增加了自己的参数组，就可以通过这些页面显示。
+
+\subsection{Data Analysis}
+
+\textbf{界面名称：} \code{Data Analysis}
+
+\textbf{主要文件：} \pagefile{pages/pagedataanalysis.h}、\pagefile{pages/pagedataanalysis.cpp}、\pagefile{pages/pagedataanalysis.ui}
+
+这是数据分析总入口。它帮助你从采集到的数据中看趋势、查问题。
+
+对新手来说，可以把它当成“诊断区域”的入口。比如电机发热、电流异常、速度抖动时，数据分析能帮助你更有依据地判断。
+
+\subsection{Realtime Data}
+
+\textbf{界面名称：} \code{Realtime Data}
+
+\textbf{主要文件：} \pagefile{pages/pagertdata.h}、\pagefile{pages/pagertdata.cpp}、\pagefile{pages/pagertdata.ui}
+
+这个页面显示实时数据，例如：
+
+\begin{itemize}[leftmargin=2em]
+  \item 输入电压。
+  \item 电机电流和电池电流。
+  \item 电机转速。
+  \item MOS 管温度、电机温度。
+  \item 占空比、功率、故障状态。
+\end{itemize}
+
+这是新手最应该学会看的页面之一。它能告诉你控制器有没有连接成功、电机是否在响应、温度和电流是否异常。
+
+\subsection{Sampled Data}
+
+\textbf{界面名称：} \code{Sampled Data}
+
+\textbf{主要文件：} \pagefile{pages/pagesampleddata.h}、\pagefile{pages/pagesampleddata.cpp}、\pagefile{pages/pagesampleddata.ui}
+
+Sampled Data 用于显示采样波形。相比 Realtime Data，它更像示波器：不是只看当前数值，而是看一段时间内的变化曲线。
+
+它适合调试控制算法、观察电流波形、分析换相或 FOC 行为。对完全新手来说，先会看 Realtime Data，再逐步理解 Sampled Data 会更自然。
+
+\subsection{Experiment Plot}
+
+\textbf{界面名称：} \code{Experiment Plot}
+
+\textbf{主要文件：} \pagefile{widgets/experimentplot.h}、\pagefile{widgets/experimentplot.cpp}、\pagefile{widgets/experimentplot.ui}
+
+这是实验绘图控件，不在 \code{pages/} 目录，而在 \code{widgets/} 目录。它用于把实验或测试过程中的数据画成图。
+
+当你做电机测试、控制响应测试或某些实验页面输出数据时，这里可以承担绘图显示。
+
+\subsection{IMU Data}
+
+\textbf{界面名称：} \code{IMU Data}
+
+\textbf{主要文件：} \pagefile{pages/pageimu.h}、\pagefile{pages/pageimu.cpp}、\pagefile{pages/pageimu.ui}
+
+这个页面显示 IMU 实时数据，例如加速度、角速度、姿态角等。
+
+如果你的控制器或外设没有 IMU，这个页面可能没有太多数据。若你做平衡车、机器人、姿态控制、航模等项目，它会很有用。
+
+\subsection{BMS Data}
+
+\textbf{界面名称：} \code{BMS Data}
+
+\textbf{主要文件：} \pagefile{pages/pagebms.h}、\pagefile{pages/pagebms.cpp}、\pagefile{pages/pagebms.ui}
+
+BMS 是 Battery Management System，电池管理系统。它监控电池组状态，例如每串电芯电压、总电压、温度、充放电状态、故障保护等。
+
+这个页面用于显示 BMS 数据。对电动车、电滑板、电池包项目来说很重要，因为电池安全直接影响系统安全。
+
+\subsection{Log Analysis}
+
+\textbf{界面名称：} \code{Log Analysis}
+
+\textbf{主要文件：} \pagefile{pages/pageloganalysis.h}、\pagefile{pages/pageloganalysis.cpp}、\pagefile{pages/pageloganalysis.ui}
+
+这个页面用于分析日志文件。日志可能来自骑行、测试、长时间运行或移动端记录。
+
+日志分析适合事后排查问题。例如某次骑行中突然掉电、过温、限流或故障，实时数据已经看不到当时情况，日志可以帮助回放和分析。
+
+\subsection{VESC Dev Tools}
+
+\textbf{界面名称：} \code{VESC Dev Tools}
+
+\textbf{主要文件：} \pagefile{widgets/vtextbrowser.h}、\pagefile{widgets/vtextbrowser.cpp}
+
+这个页面在源码中不是独立的 \code{Page...} 类，而是创建了一个 \code{VTextBrowser} 文本浏览器。显示内容来自信息配置里的 \code{dev\_tools\_description} 参数。
+
+它更像开发工具说明页，告诉用户后面一些开发类工具的用途。
+
+\subsection{Terminal}
+
+\textbf{界面名称：} \code{Terminal}
+
+\textbf{主要文件：} \pagefile{pages/pageterminal.h}、\pagefile{pages/pageterminal.cpp}、\pagefile{pages/pageterminal.ui}
+
+Terminal 是命令行终端，可以向 VESC 发送文本命令，也能看到控制器返回的文本输出。
+
+对新手来说，它像“高级命令窗口”。常见用途包括查看故障、打印线程信息、执行固件支持的调试命令等。普通配置不一定需要用它，但调试时很有价值。
+
+\subsection{QML Scripting}
+
+\textbf{界面名称：} \code{QML Scripting}
+
+\textbf{主要文件：} \pagefile{pages/pagescripting.h}、\pagefile{pages/pagescripting.cpp}、\pagefile{pages/pagescripting.ui}
+
+这个页面用于 QML 脚本。QML 是 Qt 的界面/脚本语言，适合做快速界面和工具扩展。
+
+如果你只是配置电机，可以暂时不管它。若你想扩展 VESC Tool 的界面、做自定义小工具或快速实验，就会用到它。
+
+\subsection{LispBM Scripting}
+
+\textbf{界面名称：} \code{LispBM Scripting}
+
+\textbf{主要文件：} \pagefile{pages/pagelisp.h}、\pagefile{pages/pagelisp.cpp}、\pagefile{pages/pagelisp.ui}
+
+LispBM 是 VESC 生态中常用的嵌入式脚本环境。它可以在控制器侧运行脚本，处理自定义逻辑。
+
+例如你希望控制器根据传感器输入执行一些自定义动作，或者实现固件原本没有的高级控制逻辑，就可能使用 LispBM。这个页面通常包含脚本编辑、上传、运行、调试等功能。
+
+\subsection{CAN Tools}
+
+\textbf{界面名称：} \code{CAN Tools}
+
+\textbf{主要文件：} \pagefile{pages/pagecananalyzer.h}、\pagefile{pages/pagecananalyzer.cpp}、\pagefile{pages/pagecananalyzer.ui}
+
+CAN 是常见的工业和车辆通信总线。多个 VESC 控制器可以通过 CAN 连接，例如双电机、四驱或带 BMS 的系统。
+
+CAN Tools 用于扫描、分析和调试 CAN 网络。新手可以理解为“多设备通信诊断工具”。如果你只有一个控制器通过 USB 连接，暂时可能用不到它；如果有多个控制器或外部 CAN 设备，它就很重要。
+
+\subsection{Display Tool}
+
+\textbf{界面名称：} \code{Display Tool}
+
+\textbf{主要文件：} \pagefile{pages/pagedisplaytool.h}、\pagefile{pages/pagedisplaytool.cpp}、\pagefile{pages/pagedisplaytool.ui}，以及 \pagefile{display\_tool/} 目录
+
+Display Tool 用于显示屏相关编辑或配置。它可能和外接显示、显示页面、图形资源或布局有关。
+
+如果你的项目没有自定义显示屏，这个页面可以先略过。若要做车载仪表、状态屏、图形显示，就需要研究它。
+
+\subsection{Debug Console}
+
+\textbf{界面名称：} \code{Debug Console}
+
+\textbf{主要文件：} \pagefile{pages/pagedebugprint.h}、\pagefile{pages/pagedebugprint.cpp}、\pagefile{pages/pagedebugprint.ui}
+
+Debug Console 显示 VESC Tool 自身或通信过程中的调试输出。源码中 \code{mainwindow.cpp} 自定义了 \code{myMessageOutput()}，把 Qt 的 warning、critical、debug 信息收集起来，再显示到这个页面。
+
+如果软件界面有异常、QML 加载失败、通信报错，这里可能会看到线索。前面启动时看到的 QML warning，就属于这类信息。
+
+\subsection{SWD Programmer}
+
+\textbf{界面名称：} \code{SWD Programmer}
+
+\textbf{主要文件：} \pagefile{pages/pageswdprog.h}、\pagefile{pages/pageswdprog.cpp}、\pagefile{pages/pageswdprog.ui}
+
+SWD 是 ARM 芯片常用的调试/烧录接口。这个页面用于通过 SWD 对目标芯片进行编程或调试相关操作。
+
+它是高级功能。普通 USB 固件升级不一定需要 SWD；当控制器 bootloader 损坏、需要底层烧录、或进行开发调试时，才可能用到。
+
+\subsection{ESP Programmer}
+
+\textbf{界面名称：} \code{ESP Programmer}
+
+\textbf{主要文件：} \pagefile{pages/pageespprog.h}、\pagefile{pages/pageespprog.cpp}、\pagefile{pages/pageespprog.ui}，以及 \pagefile{esp32/} 目录
+
+ESP Programmer 用于 ESP32 相关固件烧录。ESP32 常用于 Wi-Fi、蓝牙、网关、显示屏或辅助通信模块。
+
+如果你的 VESC 系统里没有 ESP32 模块，这个页面可以先不用。若有 ESP32 作为外设或通信模块，就可能通过这里刷写它的固件。
+
+\section{哪些栏目会动态隐藏}
+
+左侧列表不是永远显示全部栏目。主窗口会根据当前固件配置、应用类型和自定义配置数量隐藏部分页面。
+
+例如：
+
+\begin{itemize}[leftmargin=2em]
+  \item 电机类型不是 BLDC 时，\code{BLDC} 页面可能隐藏。
+  \item 电机类型不是 FOC 时，\code{FOC} 页面可能隐藏。
+  \item 当前 app 没启用 PPM 时，\code{PPM} 页面可能隐藏。
+  \item \code{Config0/1/2} 默认隐藏，只有设备上报自定义配置数量时才显示。
+\end{itemize}
+
+相关逻辑在 \code{mainwindow.cpp} 的参数变化处理和页面刷新逻辑中，核心数据结构是 \code{mPageNameIdList}。它把类似 \code{motor\_foc}、\code{app\_ppm} 这样的内部 ID 映射到左侧列表行号。
+
+\section{快速阅读源码的建议路线}
+
+如果你想继续读代码，建议按这个顺序：
+
+\begin{enumerate}[leftmargin=2em]
+  \item 先看 \code{mainwindow.ui}，理解主窗口左侧列表和右侧页面容器。
+  \item 再看 \code{mainwindow.cpp} 的 \code{reloadPages()}，理解栏目创建顺序。
+  \item 找一个你感兴趣的页面，例如 \code{pages/pageconnection.*}，看它的构造函数、\code{setVesc()} 和按钮槽函数。
+  \item 再看 \code{vescinterface.*}、\code{commands.*}、\code{packet.*}，理解页面如何和控制器通信。
+  \item 最后看 \code{configparams.*}、\code{configparam.*}，理解参数如何加载、显示、读写。
+\end{enumerate}
+
+\section{总览表}
+
+\begin{longtable}{p{3.4cm}p{6.8cm}p{5.1cm}}
+\toprule
+\textbf{栏目} & \textbf{新手理解} & \textbf{主要文件} \\
+\midrule
+\endhead
+Welcome \& Wizards & 欢迎页和自动配置向导入口 & \code{pages/pagewelcome.*} \\
+Connection & 连接控制器 & \code{pages/pageconnection.*} \\
+Firmware & 给控制器刷固件 & \code{pages/pagefirmware.*} \\
+VESC Packages & 管理扩展包 & \code{pages/pagevescpackage.*} \\
+Motor Settings & 电机配置总入口 & \code{pages/pagemotorsettings.*} \\
+Motor / General & 电机通用安全和限制参数 & \code{pages/pagemotor.*} \\
+Motor / BLDC & BLDC 控制参数 & \code{pages/pagebldc.*} \\
+Motor / DC & 直流电机参数 & \code{pages/pagedc.*} \\
+Motor / FOC & FOC 磁场定向控制参数 & \code{pages/pagefoc.*} \\
+Motor / GPDrive & GPDrive 高级驱动参数 & \code{pages/pagegpd.*} \\
+PID Controllers & 速度、位置等闭环控制参数 & \code{pages/pagecontrollers.*} \\
+Additional Info & 电机额外信息 & \code{pages/pagemotorinfo.*} \\
+Experiments & 电机实验工具 & \code{pages/pageexperiments.*} \\
+Comparison & 电机或测试结果对比 & \code{pages/pagemotorcomparison.*} \\
+App Settings & 输入/控制应用配置总入口 & \code{pages/pageappsettings.*} \\
+App / General & App 通用配置 & \code{pages/pageappgeneral.*} \\
+App / PPM & 遥控器 PPM 输入配置 & \code{pages/pageappppm.*} \\
+App / ADC & 模拟油门/刹车输入配置 & \code{pages/pageappadc.*} \\
+App / UART & 串口控制配置 & \code{pages/pageappuart.*} \\
+App / VESC Remote & 手持遥控器配置 & \code{pages/pageappnunchuk.*} \\
+App / Nrf & NRF 无线配置 & \code{pages/pageappnrf.*} \\
+App / PAS & 电助力踏频传感器配置 & \code{pages/pageapppas.*} \\
+App / IMU & 应用层 IMU 控制配置 & \code{pages/pageappimu.*} \\
+Config0/1/2 & 自定义配置页 & \code{pages/pagecustomconfig.*} \\
+Data Analysis & 数据分析入口 & \code{pages/pagedataanalysis.*} \\
+Realtime Data & 实时状态数据 & \code{pages/pagertdata.*} \\
+Sampled Data & 采样波形数据 & \code{pages/pagesampleddata.*} \\
+Experiment Plot & 实验曲线绘图 & \code{widgets/experimentplot.*} \\
+IMU Data & IMU 实时数据 & \code{pages/pageimu.*} \\
+BMS Data & 电池管理系统数据 & \code{pages/pagebms.*} \\
+Log Analysis & 日志分析 & \code{pages/pageloganalysis.*} \\
+VESC Dev Tools & 开发工具说明 & \code{widgets/vtextbrowser.*} \\
+Terminal & 命令行终端 & \code{pages/pageterminal.*} \\
+QML Scripting & QML 脚本工具 & \code{pages/pagescripting.*} \\
+LispBM Scripting & 控制器侧 LispBM 脚本 & \code{pages/pagelisp.*} \\
+CAN Tools & CAN 网络工具 & \code{pages/pagecananalyzer.*} \\
+Display Tool & 显示屏工具 & \code{pages/pagedisplaytool.*}, \code{display\_tool/} \\
+Debug Console & 调试输出控制台 & \code{pages/pagedebugprint.*} \\
+SWD Programmer & 底层 SWD 烧录 & \code{pages/pageswdprog.*} \\
+ESP Programmer & ESP32 烧录 & \code{pages/pageespprog.*}, \code{esp32/} \\
+\bottomrule
+\end{longtable}
+
+\end{document}

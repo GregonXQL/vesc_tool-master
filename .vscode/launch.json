@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "C/C++ Runner: Debug Session",
+      "type": "lldb",
+      "request": "launch",
+      "args": [],
+      "cwd": "/Users/gregon/Documents/vesc_tool-master",
+      "program": "/Users/gregon/Documents/vesc_tool-master/build/Debug/outDebug"
+    }
+  ]
+}

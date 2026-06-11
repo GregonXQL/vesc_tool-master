@@ -1,0 +1,917 @@
+\documentclass[11pt,a4paper,fontset=none]{ctexart}
+
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{fancyhdr}
+
+\setCJKmainfont{Hiragino Sans GB}
+\setCJKsansfont{Hiragino Sans GB}
+\setCJKmonofont{Hiragino Sans GB}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!55!black,
+  urlcolor=blue!55!black
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{VESC Tool 工作流}
+\rhead{连接、电机控制、数据显示}
+\cfoot{\thepage}
+\setlength{\headheight}{14pt}
+\emergencystretch=3em
+
+\setlist[itemize]{leftmargin=2em}
+\setlist[enumerate]{leftmargin=2em}
+\renewcommand{\arraystretch}{1.25}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+
+\definecolor{codebg}{RGB}{248,248,248}
+\definecolor{codeframe}{RGB}{220,220,220}
+\lstdefinestyle{vescstyle}{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{codeframe},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true
+}
+\lstset{style=vescstyle}
+
+\title{\textbf{VESC Tool 连接、电机控制与数据显示工作流}}
+\author{面向源码阅读的说明文档}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+\section{文档目的}
+
+这份文档关注 VESC Tool 运行时最重要的三条链路：
+
+\begin{enumerate}
+  \item 用户如何在界面上连接 VESC 控制器。
+  \item 用户如何通过界面按钮或键盘快捷控制发送电机控制命令。
+  \item 控制器回传的数据如何经过信号和槽更新到界面。
+\end{enumerate}
+
+它不是普通的 UI 使用手册，而是一张面向源码阅读的工作流地图。你可以把它当成“按按钮以后代码到底走到哪里”的导览。即使你对电机比较陌生，也可以先抓住一个核心概念：VESC Tool 本身并不直接“驱动电机”，它是把你的操作翻译成 VESC 固件能理解的通信命令，再通过串口、TCP、UDP、BLE 或 CAN 发给控制器；控制器执行后再把实时状态传回来。
+
+\section{总体架构}
+
+项目里和连接、控制、数据显示最相关的模块可以分成四层。
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{2.5cm}
+                  >{\raggedright\arraybackslash}p{6.2cm}
+                  >{\raggedright\arraybackslash}p{6.2cm}}
+\toprule
+层级 & 作用 & 主要文件 \\
+\midrule
+\endfirsthead
+\toprule
+层级 & 作用 & 主要文件 \\
+\midrule
+\endhead
+主窗口层 &
+创建页面、右侧工具栏、底部快捷控制区，连接全局信号槽。它像整个软件的调度中心。 &
+\code{mainwindow.h}、\code{mainwindow.cpp}、\code{mainwindow.ui} \\
+\midrule
+页面层 &
+每个左侧栏目对应一个或多个页面类，例如连接页、实时数据页、采样数据页。页面负责显示 UI，并把用户操作转交给通信对象。 &
+\code{pages/pageconnection.*}、\code{pages/pagertdata.*}、\code{pages/pagesampleddata.*} \\
+\midrule
+通信中枢层 &
+保存连接状态，管理串口、TCP、UDP、BLE、CAN，把 \code{Commands} 和 \code{Packet} 串起来。 &
+\code{vescinterface.h}、\code{vescinterface.cpp} \\
+\midrule
+命令和封包层 &
+把业务命令编码成 VESC 协议包，解析控制器返回的数据。简单说，\code{Commands} 懂“命令含义”，\code{Packet} 懂“包格式”。 &
+\code{commands.h}、\code{commands.cpp}、\code{packet.h}、\code{packet.cpp}、\code{vbytearray.*} \\
+\bottomrule
+\end{longtable}
+
+整体关系可以想成下面这条流水线：
+
+\begin{lstlisting}
+UI 页面 / 主窗口按钮
+        |
+        v
+VescInterface::commands()
+        |
+        v
+Commands 生成命令字节
+        |
+        v
+VescInterface 选择传输通道
+        |
+        v
+Packet 封包 -> 串口/TCP/UDP/BLE/CAN
+        |
+        v
+控制器执行命令并返回数据
+        |
+        v
+Packet 解包 -> Commands::processPacket()
+        |
+        v
+emit valuesReceived / samplesReceived / statusMessage ...
+        |
+        v
+MainWindow / PageRtData / PageSampledData 更新界面
+\end{lstlisting}
+
+\section{入口：MainWindow 创建全局对象和页面}
+
+主窗口构造函数位于 \code{mainwindow.cpp}。它创建了全局通信对象：
+
+\begin{lstlisting}[language=C++]
+mVesc = new VescInterface(this);
+mPreferences = new Preferences(this);
+mPreferences->setVesc(mVesc);
+\end{lstlisting}
+
+\code{mVesc} 是这个项目里最关键的通信对象。绝大多数页面都会通过 \code{setVesc(mVesc)} 拿到同一个 \code{VescInterface}，然后再调用：
+
+\begin{lstlisting}[language=C++]
+mVesc->commands()
+mVesc->mcConfig()
+mVesc->appConfig()
+\end{lstlisting}
+
+\code{MainWindow::reloadPages()} 负责创建页面，并把同一个 \code{mVesc} 注入进去。例如：
+
+\begin{lstlisting}[language=C++]
+mPageConnection = new PageConnection(this);
+mPageConnection->setVesc(mVesc);
+ui->pageWidget->addWidget(mPageConnection);
+
+mPageRtData = new PageRtData(this);
+mPageRtData->setVesc(mVesc);
+ui->pageWidget->addWidget(mPageRtData);
+\end{lstlisting}
+
+这意味着：左侧不同栏目虽然是不同页面，但它们背后使用的是同一个通信中枢。连接页负责建立连接，实时数据页负责显示数据，底部控制区负责发送控制命令，它们都围绕 \code{mVesc} 协作。
+
+\section{连接工作流}
+
+\subsection{连接页面位置}
+
+连接页面对应的源码文件是：
+
+\begin{itemize}
+  \item \code{pages/pageconnection.h}
+  \item \code{pages/pageconnection.cpp}
+  \item \code{pages/pageconnection.ui}
+\end{itemize}
+
+页面类是 \code{PageConnection}。主窗口创建它后调用 \code{mPageConnection->setVesc(mVesc)}，这一步让连接页拿到通信中枢。
+
+\subsection{PageConnection 初始化的信号槽}
+
+\code{PageConnection} 构造函数里创建了一个 20ms 的定时器：
+
+\begin{lstlisting}[language=C++]
+mTimer = new QTimer(this);
+connect(mTimer, SIGNAL(timeout()),
+        this, SLOT(timerSlot()));
+mTimer->start(20);
+\end{lstlisting}
+
+这个定时器主要用于刷新连接页上的状态文本、CAN 转发状态、TCP/UDP server 显示等。也就是说，连接页不是只在点击按钮时变化，它还会周期性观察当前连接状态，然后刷新界面。
+
+\code{PageConnection::setVesc()} 里连接了若干设备发现、CAN、配对相关的信号：
+
+\begin{lstlisting}[language=C++]
+connect(mVesc->commands(), SIGNAL(pingCanRx(QVector<int>,bool)),
+        this, SLOT(pingCanRx(QVector<int>,bool)));
+connect(mVesc, SIGNAL(CANbusNewNode(int)),
+        this, SLOT(CANbusNewNode(int)));
+connect(mVesc, SIGNAL(CANbusInterfaceListUpdated()),
+        this, SLOT(CANbusInterfaceListUpdated()));
+connect(mVesc, SIGNAL(pairingListUpdated()),
+        this, SLOT(pairingListUpdated()));
+\end{lstlisting}
+
+如果启用了蓝牙，还会连接 BLE 扫描完成信号：
+
+\begin{lstlisting}[language=C++]
+connect(mVesc->bleDevice(), SIGNAL(scanDone(QVariantMap,bool)),
+        this, SLOT(bleScanDone(QVariantMap,bool)));
+\end{lstlisting}
+
+\subsection{串口连接按钮的调用链}
+
+用户在 Connection 页面点击串口连接按钮后，会进入：
+
+\begin{lstlisting}[language=C++]
+PageConnection::on_serialConnectButton_clicked()
+\end{lstlisting}
+
+这个槽函数调用：
+
+\begin{lstlisting}[language=C++]
+mVesc->connectSerial(ui->serialPortBox->currentData().toString(),
+                     ui->serialBaudBox->value());
+\end{lstlisting}
+
+对应位置如下：
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.2cm}
+                  >{\raggedright\arraybackslash}p{10.2cm}}
+\toprule
+环节 & 代码位置 \\
+\midrule
+\endfirsthead
+\toprule
+环节 & 代码位置 \\
+\midrule
+\endhead
+UI 按钮 &
+\code{pages/pageconnection.ui} \\
+按钮槽函数 &
+\code{pages/pageconnection.cpp} 中的 \code{PageConnection::on_serialConnectButton_clicked()} \\
+真正打开串口 &
+\code{vescinterface.cpp} 中的 \code{VescInterface::connectSerial()} \\
+\bottomrule
+\end{longtable}
+
+\code{VescInterface::connectSerial()} 做的事情包括：检查串口是否存在、检查 Unix 下串口文件是否可写、设置端口名、波特率、数据位、校验位、停止位和流控，保存最后连接的串口和波特率，并把最后连接类型设为 \code{CONN_SERIAL}。
+
+\begin{lstlisting}[language=C++]
+mSerialPort->setPortName(port);
+mSerialPort->open(QIODevice::ReadWrite);
+mSerialPort->setBaudRate(baudrate);
+mSerialPort->setDataBits(QSerialPort::Data8);
+mSerialPort->setParity(QSerialPort::NoParity);
+mSerialPort->setStopBits(QSerialPort::OneStop);
+mSerialPort->setFlowControl(QSerialPort::NoFlowControl);
+\end{lstlisting}
+
+对电机新手来说，可以这样理解：串口连接只是“电脑和控制器说上话”。真正让电机动起来，还需要后续发送电流、占空比、转速等控制命令。
+
+\subsection{串口数据接收链路}
+
+\code{VescInterface} 构造时把串口的 \code{readyRead()} 信号连接到自己的槽：
+
+\begin{lstlisting}[language=C++]
+connect(mSerialPort, SIGNAL(readyRead()),
+        this, SLOT(serialDataAvailable()));
+\end{lstlisting}
+
+串口收到字节后，执行：
+
+\begin{lstlisting}[language=C++]
+void VescInterface::serialDataAvailable()
+{
+    while (mSerialPort->bytesAvailable() > 0) {
+        mPacket->processData(mSerialPort->readAll());
+    }
+}
+\end{lstlisting}
+
+完整接收链路是：
+
+\begin{lstlisting}
+QSerialPort::readyRead()
+    -> VescInterface::serialDataAvailable()
+    -> Packet::processData()
+    -> Packet::packetReceived(QByteArray&)
+    -> VescInterface::packetReceived(QByteArray&)
+    -> Commands::processPacket()
+\end{lstlisting}
+
+\code{Packet} 负责处理 VESC 协议的帧结构、长度、CRC 等；\code{Commands} 负责理解 payload 里的命令 ID 和数据含义。
+
+\subsection{TCP、UDP、BLE、CAN 的入口}
+
+连接方式不止串口。入口都在 \code{PageConnection} 和 \code{VescInterface} 附近。
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{2.5cm}
+                  >{\raggedright\arraybackslash}p{11.8cm}}
+\toprule
+方式 & 相关代码和底层对象 \\
+\midrule
+\endfirsthead
+\toprule
+方式 & 相关代码和底层对象 \\
+\midrule
+\endhead
+串口 &
+槽函数：\code{PageConnection::on_serialConnectButton_clicked()}。\newline
+接口方法：\code{VescInterface::connectSerial()}。\newline
+底层对象：\code{QSerialPort}。 \\
+\midrule
+TCP &
+槽函数：\code{PageConnection::on_tcpConnectButton_clicked()}。\newline
+接口方法：\code{VescInterface::connectTcp()}。\newline
+底层对象：\code{QTcpSocket}。 \\
+\midrule
+UDP &
+槽函数：\code{PageConnection::on_udpConnectButton_clicked()}。\newline
+接口方法：\code{VescInterface::connectUdp()}。\newline
+底层对象：\code{QUdpSocket}。 \\
+\midrule
+BLE &
+槽函数：\code{PageConnection::on_bleConnectButton_clicked()}。\newline
+接口方法：\code{VescInterface::connectBle()}。\newline
+底层对象：\code{BleUart} / \code{BleUartDummy}。 \\
+\midrule
+CAN bus &
+槽函数：\code{PageConnection::on_CANbusConnectButton_clicked()}。\newline
+接口方法：\code{VescInterface::connectCANbus()}。\newline
+底层对象：\code{QCanBusDevice}。 \\
+\bottomrule
+\end{longtable}
+
+虽然传输通道不同，但最终都会尽量汇入同一套 \code{Packet} 解包和 \code{Commands::processPacket()} 解析流程。因此页面通常不需要关心底层到底是 USB 串口、TCP 还是 BLE。
+
+\section{电机控制工作流}
+
+\subsection{控制命令来自哪里}
+
+电机控制主要来自两个地方：
+
+\begin{enumerate}
+  \item 主窗口底部的即时控制按钮。
+  \item 右侧工具栏中的 Keyboard Control 键盘快捷控制。
+\end{enumerate}
+
+相关文件：
+
+\begin{itemize}
+  \item 控制按钮 UI：\code{mainwindow.ui}
+  \item 按钮槽函数：\code{mainwindow.cpp}
+  \item 命令编码：\code{commands.cpp}
+  \item 通信发送：\code{vescinterface.cpp}、\code{packet.cpp}
+\end{itemize}
+
+\subsection{底部按钮到 Commands 的链路}
+
+主窗口底部控制区常见控件如下。
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{3.2cm}
+                  >{\raggedright\arraybackslash}p{11.1cm}}
+\toprule
+UI 控件 & 代码链路 \\
+\midrule
+\endfirsthead
+\toprule
+UI 控件 & 代码链路 \\
+\midrule
+\endhead
+Duty cycle &
+控件：\code{dutyBox} + \code{dutyButton}。\newline
+槽函数：\code{MainWindow::on_dutyButton_clicked()}。\newline
+命令方法：\code{Commands::setDutyCycle()}。 \\
+\midrule
+Current &
+控件：\code{currentBox} + \code{currentButton}。\newline
+槽函数：\code{MainWindow::on_currentButton_clicked()}。\newline
+命令方法：\code{Commands::setCurrent()}。 \\
+\midrule
+Speed &
+控件：\code{speedBox} + \code{speedButton}。\newline
+槽函数：\code{MainWindow::on_speedButton_clicked()}。\newline
+命令方法：\code{Commands::setRpm()}。 \\
+\midrule
+Position &
+控件：\code{posBox} + \code{posButton}。\newline
+槽函数：\code{MainWindow::on_posButton_clicked()}。\newline
+命令方法：\code{Commands::setPos()}。 \\
+\midrule
+Brake current &
+控件：\code{brakeCurrentBox} + \code{brakeCurrentButton}。\newline
+槽函数：\code{MainWindow::on_brakeCurrentButton_clicked()}。\newline
+命令方法：\code{Commands::setCurrentBrake()}。 \\
+\midrule
+Handbrake current &
+控件：\code{handbrakeBox} + \code{handbrakeButton}。\newline
+槽函数：\code{MainWindow::on_handbrakeButton_clicked()}。\newline
+命令方法：\code{Commands::setHandbrake()}。 \\
+\midrule
+Stop &
+控件：\code{stopButton}。\newline
+槽函数：\code{MainWindow::on_stopButton_clicked()}。\newline
+命令方法：\code{Commands::setCurrent(0)}。 \\
+\midrule
+Full brake &
+控件：\code{fullBrakeButton}。\newline
+槽函数：\code{MainWindow::on_fullBrakeButton_clicked()}。\newline
+命令方法：\code{Commands::setDutyCycle(0)}。 \\
+\bottomrule
+\end{longtable}
+
+典型例子是 Current 按钮：
+
+\begin{lstlisting}[language=C++]
+void MainWindow::on_currentButton_clicked()
+{
+    mVesc->commands()->setCurrent(ui->currentBox->value());
+    ui->actionSendAlive->setChecked(true);
+}
+\end{lstlisting}
+
+意思是：用户点击 Current 按钮后，主窗口从 \code{currentBox} 读取电流值，然后调用 \code{Commands::setCurrent()}。这里的电流一般指电机控制命令中的电流目标值，单位通常是 A。它不是简单地给电机“通电”，而是让 VESC 控制器按设定电流闭环控制输出。
+
+\subsection{Commands 如何把控制命令变成字节}
+
+\code{Commands} 位于：
+
+\begin{itemize}
+  \item \code{commands.h}
+  \item \code{commands.cpp}
+\end{itemize}
+
+以电流控制为例：
+
+\begin{lstlisting}[language=C++]
+void Commands::setCurrent(double current)
+{
+    VByteArray vb;
+    vb.vbAppendInt8(COMM_SET_CURRENT);
+    vb.vbAppendDouble32(current, 1e3);
+    emitData(vb);
+}
+\end{lstlisting}
+
+这里做了三件事：
+
+\begin{enumerate}
+  \item 创建一个 \code{VByteArray}，用于按协议写字节。
+  \item 写入命令 ID：\code{COMM_SET_CURRENT}。
+  \item 把电流值按协议格式压入字节数组，然后调用 \code{emitData()}。
+\end{enumerate}
+
+其他常见控制命令如下：
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.2cm}
+                  >{\raggedright\arraybackslash}p{4.2cm}
+                  >{\raggedright\arraybackslash}p{5cm}}
+\toprule
+命令 ID & Commands 方法 & 含义 \\
+\midrule
+\endfirsthead
+\toprule
+命令 ID & Commands 方法 & 含义 \\
+\midrule
+\endhead
+\code{COMM_SET_DUTY} & \code{setDutyCycle()} & 设置占空比。占空比可以粗略理解为输出电压比例，但实际电机控制里还会受到控制算法和限制参数影响。 \\
+\code{COMM_SET_CURRENT} & \code{setCurrent()} & 设置电机电流目标。常用于力矩控制，因为电机电流和力矩关系很近。 \\
+\code{COMM_SET_CURRENT_BRAKE} & \code{setCurrentBrake()} & 设置刹车电流。用于电制动或能量回收相关控制。 \\
+\code{COMM_SET_RPM} & \code{setRpm()} & 设置目标转速。控制器会尝试让电机转到该转速。 \\
+\code{COMM_SET_POS} & \code{setPos()} & 设置目标位置。常用于伺服或位置控制场景。 \\
+\code{COMM_SET_HANDBRAKE} & \code{setHandbrake()} & 设置手刹电流，用于让电机保持制动状态。 \\
+\bottomrule
+\end{longtable}
+
+\code{Commands::emitData()} 会处理 CAN 转发和 limited mode，然后发出：
+
+\begin{lstlisting}[language=C++]
+emit dataToSend(data);
+\end{lstlisting}
+
+\subsection{Commands 到 VescInterface 的发送信号槽}
+
+\code{VescInterface} 构造函数里有这条连接：
+
+\begin{lstlisting}[language=C++]
+connect(mCommands, SIGNAL(dataToSend(QByteArray&)),
+        this, SLOT(cmdDataToSend(QByteArray&)));
+\end{lstlisting}
+
+所以发送控制命令的链路是：
+
+\begin{lstlisting}
+MainWindow::on_currentButton_clicked()
+    -> Commands::setCurrent()
+    -> Commands::emitData()
+    -> emit Commands::dataToSend(QByteArray&)
+    -> VescInterface::cmdDataToSend(QByteArray&)
+\end{lstlisting}
+
+\code{VescInterface} 再根据当前连接类型，把数据交给 \code{Packet} 封包并发出去。它还有另一条关键连接：
+
+\begin{lstlisting}[language=C++]
+connect(mPacket, SIGNAL(dataToSend(QByteArray&)),
+        this, SLOT(packetDataToSend(QByteArray&)));
+\end{lstlisting}
+
+这代表 \code{Packet} 生成完整 VESC 帧之后，会交给 \code{VescInterface::packetDataToSend()}，由它写到串口、TCP、UDP、BLE 或 CAN。
+
+\subsection{Keyboard Control 工作流}
+
+键盘控制在 \code{MainWindow::eventFilter()} 中处理。它有几个重要保护条件。
+
+\begin{enumerate}
+  \item 必须已经连接控制器：
+\begin{lstlisting}[language=C++]
+if (!mVesc->isPortConnected()) {
+    return false;
+}
+\end{lstlisting}
+
+  \item 右侧工具栏中的 \code{Keyboard Control} 必须勾选：
+\begin{lstlisting}[language=C++]
+if (!ui->actionKeyboardControl->isChecked()) {
+    return false;
+}
+\end{lstlisting}
+
+  \item 如果当前焦点在文本编辑框里，会临时禁用，避免打字时误控：
+\begin{lstlisting}[language=C++]
+if (qApp->focusWidget() &&
+    QString(qApp->focusWidget()->metaObject()->className()).contains("edit", Qt::CaseInsensitive)) {
+    ui->actionKeyboardControl->setEnabled(false);
+    return false;
+}
+\end{lstlisting}
+\end{enumerate}
+
+按键对应关系：
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{3cm}
+                  >{\raggedright\arraybackslash}p{11.2cm}}
+\toprule
+按键 & 代码行为 \\
+\midrule
+\endfirsthead
+\toprule
+按键 & 代码行为 \\
+\midrule
+\endhead
+\code{Esc} & 触发 \code{stopButton->animateClick()}，相当于点停止按钮。 \\
+\code{Up} & 按下时 \code{setCurrent(currentBox)}，松开时 \code{setCurrent(0)}。 \\
+\code{Down} & 按下时 \code{setCurrent(-currentBox)}，松开时 \code{setCurrent(0)}。 \\
+\code{PageDown} & 按下时 \code{setCurrentBrake(-currentBox)}，松开时 \code{setCurrent(0)}。 \\
+\code{Left} / \code{Right} & 改变 \code{mKeyLeft} / \code{mKeyRight}，由 \code{timerSlot()} 平滑调整 duty。 \\
+\bottomrule
+\end{longtable}
+
+\code{Left} / \code{Right} 不直接在 \code{eventFilter()} 里发 duty，而是在 \code{MainWindow::timerSlot()} 里根据 \code{mKeyLeft}、\code{mKeyRight} 计算 \code{keyPower}，再调用：
+
+\begin{lstlisting}[language=C++]
+mVesc->commands()->setDutyCycle(keyPower);
+\end{lstlisting}
+
+这样 duty 会逐步爬升或下降，而不是按键瞬间跳到很大的输出。对电机不熟悉时尤其要注意：电流、占空比、转速命令都可能让电机转动，测试时应确保电机固定牢靠、没有负载危险，并优先使用很小的数值。
+
+\section{数据显示工作流}
+
+\subsection{数据显示分成两类}
+
+数据显示主要有两类：
+
+\begin{enumerate}
+  \item 主窗口底部的小显示条：当前电流、duty。
+  \item \code{Realtime Data} 页面里的文本和图表。
+\end{enumerate}
+
+相关文件：
+
+\begin{itemize}
+  \item 主窗口显示：\code{mainwindow.cpp}、\code{mainwindow.ui}
+  \item 实时数据页面：\code{pages/pagertdata.h}、\code{pages/pagertdata.cpp}、\code{pages/pagertdata.ui}
+  \item 采样数据页面：\code{pages/pagesampleddata.*}
+  \item 显示条控件：\code{widgets/displaybar.*}
+  \item 命令解析：\code{commands.cpp}
+  \item 数据结构：\code{datatypes.h}
+\end{itemize}
+
+\subsection{数据请求从哪里发出}
+
+主窗口构造函数中设置了多个轮询定时器。实时数据定时器是 \code{mPollRtTimer}：
+
+\begin{lstlisting}[language=C++]
+connect(&mPollRtTimer, &QTimer::timeout, [this]() {
+    if (ui->actionRtData->isChecked()) {
+        mVesc->commands()->getValues();
+        mVesc->commands()->getValuesSetup();
+        mPollRtTimer.setInterval(
+            int(1000.0 / mSettings.value("poll_rate_rt_data", 50).toDouble()));
+    }
+});
+\end{lstlisting}
+
+这表示：
+
+\begin{enumerate}
+  \item 用户勾选右侧工具栏的 \code{Realtime Data}。
+  \item 定时器周期性调用 \code{Commands::getValues()}。
+  \item \code{Commands::getValues()} 发送 \code{COMM_GET_VALUES}。
+  \item 控制器返回实时值。
+\end{enumerate}
+
+\code{Commands::getValues()} 的核心逻辑：
+
+\begin{lstlisting}[language=C++]
+void Commands::getValues()
+{
+    if (mTimeoutValues > 0) {
+        return;
+    }
+
+    mTimeoutValues = mTimeoutCount;
+
+    VByteArray vb;
+    vb.vbAppendInt8(COMM_GET_VALUES);
+    emitData(vb);
+}
+\end{lstlisting}
+
+\code{mTimeoutValues} 是防止请求堆积的简单限流机制。如果上一轮请求还没有完全处理完，新的请求会被暂时挡住。
+
+\subsection{控制器返回值如何进入 Commands}
+
+接收方向的底层链路是：
+
+\begin{lstlisting}
+串口/TCP/UDP/BLE/CAN 收到字节
+    -> VescInterface 对应 dataAvailable 槽函数
+    -> Packet::processData()
+    -> Packet::packetReceived(QByteArray&)
+    -> VescInterface::packetReceived(QByteArray&)
+    -> Commands::processPacket(QByteArray)
+\end{lstlisting}
+
+\code{Commands::processPacket()} 会取出第一个字节作为命令 ID：
+
+\begin{lstlisting}[language=C++]
+COMM_PACKET_ID id = COMM_PACKET_ID(vb.vbPopFrontUint8());
+\end{lstlisting}
+
+然后进入 \code{switch (id)}。当收到 \code{COMM_GET_VALUES} 对应返回时，会填充 \code{MC_VALUES values}，最后发出：
+
+\begin{lstlisting}[language=C++]
+emit valuesReceived(values, mask);
+\end{lstlisting}
+
+\code{MC_VALUES} 的定义在 \code{datatypes.h}，里面包含温度、电流、占空比、转速以及 FOC 相关字段。例如：
+
+\begin{itemize}
+  \item \code{temp_mos}：功率 MOS 管温度。
+  \item \code{temp_motor}：电机温度。
+  \item \code{current_motor}：电机电流。
+  \item \code{current_in}：输入电流。
+  \item \code{duty_now}：当前占空比。
+  \item \code{rpm}：电机转速。
+  \item \code{id}、\code{iq}、\code{vd}、\code{vq}：FOC 控制相关电流和电压分量。
+\end{itemize}
+
+\subsection{MainWindow 如何显示电流和 duty}
+
+主窗口构造函数里连接了：
+
+\begin{lstlisting}[language=C++]
+connect(mVesc->commands(), SIGNAL(valuesReceived(MC_VALUES,unsigned int)),
+        this, SLOT(valuesReceived(MC_VALUES,unsigned int)));
+\end{lstlisting}
+
+对应槽函数：
+
+\begin{lstlisting}[language=C++]
+void MainWindow::valuesReceived(MC_VALUES values, unsigned int mask)
+{
+    (void)mask;
+    ui->dispCurrent->setVal(values.current_motor);
+    ui->dispDuty->setVal(values.duty_now * 100.0);
+}
+\end{lstlisting}
+
+所以底部显示条的链路是：
+
+\begin{lstlisting}
+Commands::valuesReceived
+    -> MainWindow::valuesReceived
+    -> dispCurrent / dispDuty
+\end{lstlisting}
+
+\subsection{PageRtData 如何显示文本和图表}
+
+\code{Realtime Data} 页面在 \code{PageRtData::setVesc()} 里也订阅了同一个信号：
+
+\begin{lstlisting}[language=C++]
+connect(mVesc->commands(), SIGNAL(valuesReceived(MC_VALUES,uint)),
+        this, SLOT(valuesReceived(MC_VALUES,uint)));
+\end{lstlisting}
+
+收到数据后：
+
+\begin{lstlisting}[language=C++]
+void PageRtData::valuesReceived(MC_VALUES values, unsigned int mask)
+{
+    (void)mask;
+    ui->rtText->setValues(values);
+
+    appendDoubleAndTrunc(&mTempMosVec, values.temp_mos, maxS);
+    appendDoubleAndTrunc(&mCurrInVec, values.current_in, maxS);
+    appendDoubleAndTrunc(&mCurrMotorVec, values.current_motor, maxS);
+    appendDoubleAndTrunc(&mDutyVec, values.duty_now, maxS);
+    appendDoubleAndTrunc(&mRpmVec, values.rpm, maxS);
+
+    mUpdateValPlot = true;
+}
+\end{lstlisting}
+
+这里分两步：
+
+\begin{enumerate}
+  \item \code{ui->rtText->setValues(values)} 更新文本表格。
+  \item 把温度、电流、duty、RPM 等字段追加到曲线数组里。
+\end{enumerate}
+
+真正绘图不在 \code{valuesReceived()} 里立刻做，而是在 \code{PageRtData::timerSlot()} 里检查：
+
+\begin{lstlisting}[language=C++]
+if (mUpdateValPlot) {
+    ui->currentPlot->graph(...)->setData(...);
+    ui->tempPlot->graph(...)->setData(...);
+    ui->rpmPlot->graph(...)->setData(...);
+    ui->focPlot->graph(...)->setData(...);
+    ui->currentPlot->replotWhenVisible();
+    ...
+    mUpdateValPlot = false;
+}
+\end{lstlisting}
+
+这样做的好处是：数据接收和绘图刷新解耦，避免每收到一次数据就立刻重绘导致界面卡顿。
+
+\subsection{Sampled Data 的信号链}
+
+\code{Sampled Data} 页面更像示波器，接收的是采样字节流，不是普通实时值。关键连接在 \code{pages/pagesampleddata.cpp}：
+
+\begin{lstlisting}[language=C++]
+connect(mVesc->commands(), SIGNAL(samplesReceived(QByteArray)),
+        this, SLOT(samplesReceived(QByteArray)));
+\end{lstlisting}
+
+流程是：
+
+\begin{lstlisting}
+PageSampledData 请求采样
+    -> Commands::samplePrint(...)
+    -> 控制器返回采样数据
+    -> Commands::processPacket()
+    -> emit samplesReceived(QByteArray)
+    -> PageSampledData::samplesReceived(QByteArray)
+    -> 解析并绘图
+\end{lstlisting}
+
+\code{Realtime Data} 是连续状态监控，\code{Sampled Data} 是一段波形采样，两者用途不同。前者适合看当前温度、电流、转速是否正常；后者适合看更细的波形，例如调试控制算法或电机检测过程。
+
+\section{三条链路汇总}
+
+\subsection{连接链路}
+
+\begin{lstlisting}
+用户点击 Connection 页面按钮
+    -> PageConnection::on_xxxConnectButton_clicked()
+    -> VescInterface::connectSerial/connectTcp/connectUdp/connectBle/connectCANbus
+    -> Qt 底层 socket/serial/ble/can 对象打开
+    -> 连接状态由 VescInterface 保存
+    -> PageConnection::timerSlot() 周期刷新状态标签
+\end{lstlisting}
+
+\subsection{发送控制命令链路}
+
+\begin{lstlisting}
+用户点击 Current/Duty/Speed/Brake 按钮
+    -> MainWindow::on_xxxButton_clicked()
+    -> mVesc->commands()->setCurrent/setDutyCycle/setRpm/...
+    -> Commands 写入 COMM_xxx 命令 ID 和参数
+    -> Commands::emitData()
+    -> emit Commands::dataToSend(QByteArray&)
+    -> VescInterface::cmdDataToSend(QByteArray&)
+    -> Packet 封包
+    -> VescInterface::packetDataToSend(QByteArray&)
+    -> 串口/TCP/UDP/BLE/CAN 发出
+\end{lstlisting}
+
+\subsection{接收实时数据显示链路}
+
+\begin{lstlisting}
+用户勾选 Realtime Data
+    -> mPollRtTimer 定时触发
+    -> Commands::getValues()
+    -> 控制器返回 COMM_GET_VALUES 数据
+    -> Packet::processData()
+    -> VescInterface::packetReceived()
+    -> Commands::processPacket()
+    -> emit Commands::valuesReceived(MC_VALUES, mask)
+    -> MainWindow::valuesReceived() 更新底部显示条
+    -> PageRtData::valuesReceived() 更新文本和数据数组
+    -> PageRtData::timerSlot() 刷新图表
+\end{lstlisting}
+
+\section{信号与槽速查表}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{9.1cm}
+                  >{\raggedright\arraybackslash}p{5.2cm}}
+\toprule
+信号槽链路 & 作用 \\
+\midrule
+\endfirsthead
+\toprule
+信号槽链路 & 作用 \\
+\midrule
+\endhead
+\code{QSerialPort::readyRead()}\newline
+$\rightarrow$ \code{VescInterface::serialDataAvailable()} &
+串口收到字节后交给 \code{Packet}。 \\
+\midrule
+\code{Packet::dataToSend(QByteArray&)}\newline
+$\rightarrow$ \code{VescInterface::packetDataToSend(QByteArray&)} &
+\code{Packet} 封包后由接口写到实际通道。 \\
+\midrule
+\code{Packet::packetReceived(QByteArray&)}\newline
+$\rightarrow$ \code{VescInterface::packetReceived(QByteArray&)} &
+\code{Packet} 解包后交给命令层。 \\
+\midrule
+\code{Commands::dataToSend(QByteArray&)}\newline
+$\rightarrow$ \code{VescInterface::cmdDataToSend(QByteArray&)} &
+业务命令准备发送。 \\
+\midrule
+\code{Commands::valuesReceived(MC_VALUES, uint)}\newline
+$\rightarrow$ \code{MainWindow::valuesReceived(MC_VALUES, uint)} &
+更新底部 current/duty 显示条。 \\
+\midrule
+\code{Commands::valuesReceived(MC_VALUES, uint)}\newline
+$\rightarrow$ \code{PageRtData::valuesReceived(MC_VALUES, uint)} &
+更新实时数据文本和曲线缓存。 \\
+\midrule
+\code{Commands::samplesReceived(QByteArray)}\newline
+$\rightarrow$ \code{PageSampledData::samplesReceived(QByteArray)} &
+更新采样数据图。 \\
+\midrule
+\code{Commands::pingCanRx(QVector<int>, bool)}\newline
+$\rightarrow$ \code{PageConnection::pingCanRx(...)} / \code{MainWindow::pingCanRx(...)} &
+CAN 扫描结果。 \\
+\midrule
+\code{VescInterface::statusMessage(QString, bool)}\newline
+$\rightarrow$ \code{MainWindow::showStatusInfo(QString, bool)} &
+状态栏提示。 \\
+\midrule
+\code{VescInterface::messageDialog(...)}\newline
+$\rightarrow$ \code{MainWindow::showMessageDialog(...)} &
+弹窗提示。 \\
+\midrule
+\code{ConfigParams::updated()}\newline
+$\rightarrow$ \code{VescInterface} / 页面中的多个槽和 lambda &
+配置读取或变化后刷新。 \\
+\bottomrule
+\end{longtable}
+
+\section{读代码建议}
+
+建议按这个顺序读：
+
+\begin{enumerate}
+  \item \code{mainwindow.cpp}：看构造函数里创建 \code{mVesc} 和全局信号槽；看底部按钮槽函数；看 \code{mPollRtTimer} 和 \code{valuesReceived()}。
+  \item \code{pages/pageconnection.cpp}：看 \code{setVesc()}；看 \code{on_serialConnectButton_clicked()}、\code{on_tcpConnectButton_clicked()}、\code{on_bleConnectButton_clicked()}。
+  \item \code{vescinterface.cpp}：看构造函数里 \code{Commands}、\code{Packet}、串口、TCP、UDP、BLE 的信号槽；看 \code{connectSerial()}；看 \code{serialDataAvailable()} 和其他 data available 函数。
+  \item \code{commands.cpp}：看 \code{setCurrent()}、\code{setDutyCycle()}、\code{getValues()}；看 \code{emitData()}；看 \code{processPacket()} 中如何解析返回数据并 emit 信号。
+  \item \code{pages/pagertdata.cpp}：看 \code{setVesc()} 如何订阅 \code{valuesReceived}；看 \code{valuesReceived()} 如何把 \code{MC_VALUES} 放进图表数组；看 \code{timerSlot()} 如何刷新曲线。
+\end{enumerate}
+
+\section{常见误解}
+
+\subsection{页面是不是直接操作串口？}
+
+通常不是。页面一般调用：
+
+\begin{lstlisting}[language=C++]
+mVesc->commands()->...
+\end{lstlisting}
+
+页面不关心具体通道。通道由 \code{VescInterface} 管。
+
+\subsection{Commands 是不是负责真正写串口？}
+
+不是。\code{Commands} 负责编码和解析业务协议。真正写到串口、TCP、UDP、BLE 的是 \code{VescInterface}，封包由 \code{Packet} 完成。
+
+\subsection{实时数据页是不是主动收数据？}
+
+它订阅 \code{Commands::valuesReceived}，但请求实时数据的定时器在 \code{MainWindow} 里。也就是说，勾选右侧工具栏的 \code{Realtime Data} 后，主窗口负责定时发 \code{getValues()}；数据回来后，实时数据页负责显示。
+
+\subsection{为什么一个信号能更新多个地方？}
+
+Qt 信号可以连接多个槽。\code{Commands::valuesReceived} 同时连接到：
+
+\begin{itemize}
+  \item \code{MainWindow::valuesReceived()}：更新底部显示条。
+  \item \code{PageRtData::valuesReceived()}：更新实时数据页。
+  \item \code{VescInterface} 内部 lambda：用于实时日志等功能。
+\end{itemize}
+
+这就是信号槽在这个项目里的核心价值：数据源只有一个，但多个模块可以各自响应。
+
+\end{document}
