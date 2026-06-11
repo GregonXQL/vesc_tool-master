@@ -1631,12 +1631,10 @@ void MainWindow::reloadPages()
     ui->pageList->item(ui->pageList->count() - 1)->setHidden(true);
 #endif
 
-#if 0
     mPageDataAnalysis = new PageDataAnalysis(this);
     mPageDataAnalysis->setVesc(mVesc);
     ui->pageWidget->addWidget(mPageDataAnalysis);
     addPageItem(tr("Data Analysis"),  theme + "icons/Line Chart-96.png", "", true);
-#endif
 
     mPageRtData = new PageRtData(this);
     mPageRtData->setVesc(mVesc);
